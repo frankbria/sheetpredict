@@ -696,9 +696,43 @@ class TestTheStripeRead:
     async def test_a_canceled_subscription_stripe_does_not_know_needs_nobody(
         self, stripe_run, monkeypatch, capsys
     ):
-        """#1222: staging moved to a new Stripe sandbox and the one row left from
-        the old one was a canceled test subscription. It grants nothing, so it is
-        counted on its own line and the run still exits 0."""
+        """#1222: a canceled subscription deleted in Stripe grants nothing, so once
+        Stripe has returned another row (the key reads this account) it is counted
+        on its own line and the run still exits 0."""
+        import stripe
+
+        await _seed(
+            "u-deleted",
+            stripe_subscription_id="sub_deleted",
+            status=SubscriptionStatus.CANCELED,
+        )
+        await _seed("u-paying", stripe_subscription_id="sub_paying")
+        future = int((datetime.now(UTC) + timedelta(days=30)).timestamp())
+
+        def retrieve(subscription_id):
+            if subscription_id == "sub_paying":
+                return _sdk_subscription("active", future)
+            raise stripe.InvalidRequestError(
+                "No such subscription: 'sub_deleted'", "id", code="resource_missing"
+            )
+
+        monkeypatch.setattr(stripe.Subscription, "retrieve", retrieve)
+
+        assert await reconcile_subscriptions.main() == 0
+
+        out = capsys.readouterr().out
+        assert "missing from stripe:            0" in out
+        assert "missing, already canceled:      1" in out
+        assert "sub_deleted" not in out, "the output lands in a public issue"
+        sub = await Subscription.find_one(Subscription.user_id == "u-deleted")
+        assert sub is not None and sub.status == SubscriptionStatus.CANCELED
+
+    async def test_canceled_rows_alone_do_not_prove_the_key(
+        self, stripe_run, monkeypatch, capsys
+    ):
+        """#1222 review: CANCELED also stands for `paused` and `unpaid`, which can
+        resume. Under another account's key every row reads as missing, so when
+        every row is canceled nothing shows the key is right, and they fail."""
         import stripe
 
         await _seed("u-old-sandbox", status=SubscriptionStatus.CANCELED)
@@ -710,13 +744,12 @@ class TestTheStripeRead:
 
         monkeypatch.setattr(stripe.Subscription, "retrieve", gone)
 
-        assert await reconcile_subscriptions.main() == 0
+        assert await reconcile_subscriptions.main() == 1
 
         out = capsys.readouterr().out
-        assert "missing from stripe:            0" in out
-        assert "missing, already canceled:      1" in out
-        sub = await Subscription.find_one(Subscription.user_id == "u-old-sandbox")
-        assert sub is not None and sub.status == SubscriptionStatus.CANCELED
+        assert "missing from stripe:            1" in out
+        assert "missing, already canceled:      0" in out
+        assert "sub_x" not in out, "the output lands in a public issue"
 
     async def test_a_wrong_key_still_fails_on_the_rows_that_are_not_canceled(
         self, setup_database

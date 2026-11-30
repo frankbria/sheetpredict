@@ -32,12 +32,15 @@ missing (Stripe says the subscription does not exist with this key), unreadable
 (Stripe refused for another reason) or busy/unreachable (still failing after the
 retries). Only the first two need a person, unless the same row was busy on
 the previous run too (#1228). A missing row that is already CANCELED here is
-counted on its own line and needs nobody (#1222): CANCELED never grants a tier
-(`Subscription.is_entitled`), so there is no paid access to protect or end, and
-a test row left behind when staging moves to another Stripe sandbox would
-otherwise fail every run. Its row is still read, so a subscription Stripe
-resumed (`paused` or `unpaid` map to CANCELED) is still repaired. Under
-`--apply` a busy row gets
+counted on its own line and needs nobody (#1222), but only when Stripe
+returned at least one other row on the same run. CANCELED grants no tier
+(`Subscription.is_entitled`), and a row Stripe returned proves the key reads
+this account, so the missing one was deleted there. Without that proof the
+rows count as missing: CANCELED also stands for Stripe's `paused` and `unpaid`,
+which can resume, and under another account's key every row reads as missing,
+so excusing them would hide both the wrong key and a resumed subscription.
+Canceled rows are still read, so a subscription Stripe resumed is repaired.
+Under `--apply` a busy row gets
 `stripe_unreachable_since`, a read Stripe answers under `--apply` clears it, and a
 row still busy `UNREACHABLE_ALERT_AFTER` later, with no answer from Stripe in
 between, threatens the grace window. A run that never asked Stripe (the database
@@ -68,9 +71,9 @@ cleared, so it is safe to run by hand; the next `--apply` run settles both. An
 same point and read the same range, and the last to finish stores its own.
 
 Exit status: 0 when every row it could read matches Stripe (after repairs, under
-`--apply`), 1 when a row that is not CANCELED is missing, or a row is unreadable,
-raced, or (read-only) drifted,
-2 when a required setting is missing, 3 when the run could not finish (the
+`--apply`), 1 when a row is missing (a CANCELED one only when Stripe returned
+no row on the run), unreadable, raced, or (read-only) drifted, 2 when a
+required setting is missing, 3 when the run could not finish (the
 database was unreachable or stalled past `FINISH_SECONDS` after the budget, or a
 row's repair raised; the other rows are still repaired), 5 when nothing else is wrong but a row was busy on this run and the
 previous one. A row Stripe was busy for only this once does not fail the run: it
@@ -141,6 +144,11 @@ UNREACHABLE_FIELD = "stripe_unreachable_since"
 RESUME_COLLECTION = "subscription_reconcile_resume"
 RESUME_ID = "subscriptions"
 _NO_ANSWER = (ReadFailure.UNAVAILABLE, ReadFailure.UNREAD)
+#: The outcome of a row Stripe says does not exist and that is already CANCELED
+#: here. It fails the run only when Stripe returned no row at all (#1222).
+MISSING_CANCELED = "missing_canceled"
+#: Outcomes of a row Stripe returned: one of them proves the key reads this account.
+_RETURNED_BY_STRIPE = ("matched", "drifted", "repaired", "raced")
 _WITH_A_STRIPE_ID = {"stripe_subscription_id": {"$type": "string"}}
 _TRANSIENT = (stripe.RateLimitError, stripe.APIConnectionError, stripe.APIError)
 _sleep = asyncio.sleep
@@ -377,17 +385,13 @@ async def _reconcile_row(
     return await _repair(collection, row, _drift(row, remote, tiers_resolvable), apply)
 
 
-#: The outcome of a row Stripe says does not exist and that is already CANCELED
-#: here: it grants nothing, so it is reported but does not fail the run (#1222).
-MISSING_CANCELED = "missing_canceled"
-
-
 def _failure_outcome(row: Row, failure: ReadFailure) -> str:
     """The outcome a row Stripe answered without a subscription counts as.
 
     Missing needs a person because it can end paid access or mean the wrong key.
-    A row already CANCELED has no paid access (`Subscription.is_entitled`), and a
-    wrong key still shows on every row that is not canceled.
+    A row already CANCELED has no paid access (`Subscription.is_entitled`), so it
+    is counted apart; `_excused_only_under_a_proven_key` decides whether it still
+    needs a person.
     """
     if (
         failure is ReadFailure.MISSING
@@ -670,8 +674,26 @@ async def reconcile(
     return _report(outcomes, apply)
 
 
+def _excused_only_under_a_proven_key(outcomes: Counter[str]) -> Counter[str]:
+    """The outcomes, with missing CANCELED rows counted as missing unless Stripe
+    returned another row on this run.
+
+    Under another account's key Stripe says every row is missing. If every row is
+    CANCELED here, excusing them would pass a wrong key, and with it a `paused`
+    or `unpaid` subscription that resumed while its webhook was lost (#1222).
+    """
+    if not outcomes[MISSING_CANCELED] or any(
+        outcomes[returned] for returned in _RETURNED_BY_STRIPE
+    ):
+        return outcomes
+    proven = outcomes.copy()
+    proven["missing"] += proven.pop(MISSING_CANCELED)
+    return proven
+
+
 def _report(outcomes: Counter[str], apply: bool) -> int:
     """Print the counts; the exit status `main()` documents."""
+    outcomes = _excused_only_under_a_proven_key(outcomes)
     drifted = outcomes["drifted"] + outcomes["repaired"] + outcomes["raced"]
     too_long = outcomes["unavailable_too_long"]
     print(f"subscriptions with a stripe id: {outcomes.total() - outcomes['unreached']}")
@@ -756,8 +778,10 @@ key. Missing has two causes, and they need opposite responses:
   * the subscription really was deleted in Stripe: cancel that row by
     hand. This will not do it for you, because the two cases look
     identical from here and one of them ends paid access.
-Rows that are already canceled here are not counted as missing: they
-grant no access, so neither cause needs action for them."""
+Rows that are already canceled here are counted as missing only when
+Stripe returned no row at all on this run, which is what a wrong key
+looks like. Otherwise they were deleted in Stripe and grant no access,
+so they need nothing."""
 
 
 def _cli() -> NoReturn:
