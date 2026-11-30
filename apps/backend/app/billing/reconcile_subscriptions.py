@@ -31,7 +31,13 @@ with a rate limit, a network failure or a 5xx is retried after each of
 missing (Stripe says the subscription does not exist with this key), unreadable
 (Stripe refused for another reason) or busy/unreachable (still failing after the
 retries). Only the first two need a person, unless the same row was busy on
-the previous run too (#1228): under `--apply` a busy row gets
+the previous run too (#1228). A missing row that is already CANCELED here is
+counted on its own line and needs nobody (#1222): CANCELED never grants a tier
+(`Subscription.is_entitled`), so there is no paid access to protect or end, and
+a test row left behind when staging moves to another Stripe sandbox would
+otherwise fail every run. Its row is still read, so a subscription Stripe
+resumed (`paused` or `unpaid` map to CANCELED) is still repaired. Under
+`--apply` a busy row gets
 `stripe_unreachable_since`, a read Stripe answers under `--apply` clears it, and a
 row still busy `UNREACHABLE_ALERT_AFTER` later, with no answer from Stripe in
 between, threatens the grace window. A run that never asked Stripe (the database
@@ -62,7 +68,8 @@ cleared, so it is safe to run by hand; the next `--apply` run settles both. An
 same point and read the same range, and the last to finish stores its own.
 
 Exit status: 0 when every row it could read matches Stripe (after repairs, under
-`--apply`), 1 when a row is missing, unreadable, raced, or (read-only) drifted,
+`--apply`), 1 when a row that is not CANCELED is missing, or a row is unreadable,
+raced, or (read-only) drifted,
 2 when a required setting is missing, 3 when the run could not finish (the
 database was unreachable or stalled past `FINISH_SECONDS` after the budget, or a
 row's repair raised; the other rows are still repaired), 5 when nothing else is wrong but a row was busy on this run and the
@@ -366,8 +373,28 @@ async def _reconcile_row(
         return await _busy(collection, row, apply)
     await _answered(collection, row, apply)
     if isinstance(remote, ReadFailure):
-        return remote.value
+        return _failure_outcome(row, remote)
     return await _repair(collection, row, _drift(row, remote, tiers_resolvable), apply)
+
+
+#: The outcome of a row Stripe says does not exist and that is already CANCELED
+#: here: it grants nothing, so it is reported but does not fail the run (#1222).
+MISSING_CANCELED = "missing_canceled"
+
+
+def _failure_outcome(row: Row, failure: ReadFailure) -> str:
+    """The outcome a row Stripe answered without a subscription counts as.
+
+    Missing needs a person because it can end paid access or mean the wrong key.
+    A row already CANCELED has no paid access (`Subscription.is_entitled`), and a
+    wrong key still shows on every row that is not canceled.
+    """
+    if (
+        failure is ReadFailure.MISSING
+        and row.get("status") == SubscriptionStatus.CANCELED.value
+    ):
+        return MISSING_CANCELED
+    return failure.value
 
 
 @dataclass
@@ -649,6 +676,7 @@ def _report(outcomes: Counter[str], apply: bool) -> int:
     too_long = outcomes["unavailable_too_long"]
     print(f"subscriptions with a stripe id: {outcomes.total() - outcomes['unreached']}")
     print(f"missing from stripe:            {outcomes['missing']}")
+    print(f"missing, already canceled:      {outcomes[MISSING_CANCELED]}")
     print(f"unreadable from stripe:         {outcomes['unreadable']}")
     print(f"stripe busy or unreachable:     {outcomes['unavailable'] + too_long}")
     print(f"busy on the previous run too:   {too_long}")
@@ -727,7 +755,9 @@ key. Missing has two causes, and they need opposite responses:
     do NOT cancel anything, the subscriptions are real.
   * the subscription really was deleted in Stripe: cancel that row by
     hand. This will not do it for you, because the two cases look
-    identical from here and one of them ends paid access."""
+    identical from here and one of them ends paid access.
+Rows that are already canceled here are not counted as missing: they
+grant no access, so neither cause needs action for them."""
 
 
 def _cli() -> NoReturn:

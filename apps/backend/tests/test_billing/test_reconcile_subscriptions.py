@@ -693,6 +693,65 @@ class TestTheStripeRead:
         assert "stripe busy or unreachable:     0" in out
         assert "sub_x" not in out, "the output lands in a public issue"
 
+    async def test_a_canceled_subscription_stripe_does_not_know_needs_nobody(
+        self, stripe_run, monkeypatch, capsys
+    ):
+        """#1222: staging moved to a new Stripe sandbox and the one row left from
+        the old one was a canceled test subscription. It grants nothing, so it is
+        counted on its own line and the run still exits 0."""
+        import stripe
+
+        await _seed("u-old-sandbox", status=SubscriptionStatus.CANCELED)
+
+        def gone(_subscription_id):
+            raise stripe.InvalidRequestError(
+                "No such subscription: 'sub_x'", "id", code="resource_missing"
+            )
+
+        monkeypatch.setattr(stripe.Subscription, "retrieve", gone)
+
+        assert await reconcile_subscriptions.main() == 0
+
+        out = capsys.readouterr().out
+        assert "missing from stripe:            0" in out
+        assert "missing, already canceled:      1" in out
+        sub = await Subscription.find_one(Subscription.user_id == "u-old-sandbox")
+        assert sub is not None and sub.status == SubscriptionStatus.CANCELED
+
+    async def test_a_wrong_key_still_fails_on_the_rows_that_are_not_canceled(
+        self, setup_database
+    ):
+        """The other cause of missing: every row reads as missing. Leaving the
+        canceled rows out of the count must not hide it while any row can still
+        hold paid access."""
+        reconcile = _load_reconcile()
+        await _seed(
+            "u-canceled",
+            stripe_subscription_id="sub_canceled",
+            status=SubscriptionStatus.CANCELED,
+        )
+        await _seed("u-paying", stripe_subscription_id="sub_paying")
+
+        async def fetch(_subscription_id):
+            return reconcile_subscriptions.ReadFailure.MISSING
+
+        assert await reconcile(_collection(), fetch, apply=True) == 1
+
+    async def test_a_canceled_row_is_still_read_and_repaired(self, setup_database):
+        """CANCELED here also stands for Stripe's `paused` and `unpaid`, which can
+        become active again, so canceled rows are not skipped."""
+        reconcile = _load_reconcile()
+        await _seed("u-resumed", status=SubscriptionStatus.CANCELED)
+        future = int((datetime.now(UTC) + timedelta(days=30)).timestamp())
+
+        code = await reconcile(
+            _collection(), _answering(_remote("active", future)), apply=True
+        )
+
+        assert code == 0
+        sub = await Subscription.find_one(Subscription.user_id == "u-resumed")
+        assert sub is not None and sub.status == SubscriptionStatus.ACTIVE
+
     async def test_a_refused_key_is_unreadable_and_not_retried(
         self, stripe_run, monkeypatch, capsys
     ):
