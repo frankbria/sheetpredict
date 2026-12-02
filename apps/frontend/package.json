@@ -102,6 +102,10 @@
     },
     "sharp": "^0.35.3",
     "mongodb": "$mongodb",
+    "glob": "$glob",
+    "test-exclude": {
+      "minimatch": "^11.0.5"
+    },
     "@tailwindcss/typography": {
       "postcss-selector-parser": "^6.1.5"
     }
