@@ -41,7 +41,10 @@ const customJestConfig = {
 // under its own node_modules. The lookahead runs at every `node_modules/`, so
 // the nested path has to be listed whole or the outer `@tailwindcss` match
 // still ignores it (themeTokens.test.ts compiles CSS through that plugin).
-const ESM_TO_TRANSFORM = 'next-auth|@auth/core|jose|@panva/hkdf|@tailwindcss/node/node_modules/magic-string|magic-string'
+// @xyflow/react 13 and @xyflow/system 1 ship ESM only (no CJS/UMD build), and
+// @xyflow/system imports the ESM-only d3 packages (d3-zoom, d3-drag, ...), so
+// all of them have to be transformed for the transformation canvas tests.
+const ESM_TO_TRANSFORM = 'next-auth|@auth/core|jose|@panva/hkdf|@tailwindcss/node/node_modules/magic-string|magic-string|@xyflow|d3-[a-z-]+'
 module.exports = async () => {
   const config = await createJestConfig(customJestConfig)()
   // A file is ignored (not transformed) if it matches ANY pattern, so the ESM
