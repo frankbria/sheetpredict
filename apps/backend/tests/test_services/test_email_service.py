@@ -6,6 +6,9 @@ request that would reach api.resend.com is the thing asserted on.
 
 import json
 import logging
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
@@ -325,3 +328,72 @@ class TestARetry:
         assert len(seen) == 1
         assert no_wait_between_attempts.waits == []
         assert "Email not sent: HTTPStatusError" in caplog.text
+
+    async def test_an_attempt_is_cut_off_at_its_deadline_while_bytes_keep_arriving(
+        self, configured, monkeypatch, no_wait_between_attempts
+    ):
+        # httpx's timeout bounds an idle connection, not a response that keeps arriving;
+        # the deadline bounds the whole attempt, which is what makes ADR-004's
+        # "3 × 10 s" per mail true.
+        server = _trickling_provider(seconds=1.5)
+        monkeypatch.setattr(
+            email_service, "RESEND_EMAILS_URL", f"http://127.0.0.1:{server.server_port}/emails"
+        )
+        monkeypatch.setattr(email_service, "HTTP_TIMEOUT_SECONDS", 0.2)
+        began = time.monotonic()
+
+        sent = await email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
+
+        server.shutdown()
+        assert sent is False
+        assert time.monotonic() - began < 1.5  # three cut-off attempts; one full trickle is 1.5 s
+        assert no_wait_between_attempts.waits == list(email_service.RETRY_DELAYS_SECONDS)
+
+    async def test_without_an_attempt_the_mail_is_reported_not_sent_with_the_reason(
+        self, configured, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(email_service, "MAX_ATTEMPTS", 0)
+
+        with caplog.at_level(logging.WARNING, logger=email_service.logger.name):
+            sent = await email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
+
+        assert sent is False
+        assert "Email not sent: no attempt was made" in caplog.text
+
+    async def test_a_key_busy_through_every_attempt_is_logged_as_possibly_delivered(
+        self, configured, monkeypatch, caplog
+    ):
+        seen = _resend(monkeypatch, _then(httpx.Response(409, json=_KEY_IN_FLIGHT)))
+
+        with caplog.at_level(logging.WARNING, logger=email_service.logger.name):
+            sent = await email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
+
+        assert sent is False
+        assert len(seen) == email_service.MAX_ATTEMPTS
+        assert "Email not sent: HTTPStatusError (409 concurrent_idempotent_requests" in caplog.text
+        assert "still in flight" in caplog.text
+
+
+def _trickling_provider(seconds: float) -> ThreadingHTTPServer:
+    """A local provider that answers with the status line at once, then one byte every
+    50 ms for `seconds`: never idle long enough for a per-read timeout."""
+    class Trickling(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802 - http.server's name
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            try:
+                for _ in range(int(seconds / 0.05)):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except OSError:  # the attempt was cut off and its connection closed
+                return
+
+        def log_message(self, format: str, *args: object) -> None:  # quiet
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Trickling)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server

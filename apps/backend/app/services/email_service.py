@@ -51,8 +51,11 @@ def is_configured() -> bool:
     return configuration_warning() is None
 
 
+HTTP_TIMEOUT_SECONDS = 10.0  # what one attempt may take in all; see `_attempt`
+
+
 def _client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=10.0)
+    return httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS)
 
 
 def _refusal_name(response: httpx.Response) -> str | None:
@@ -80,6 +83,13 @@ def _is_retryable(response: httpx.Response) -> bool:
     return response.status_code == httpx.codes.CONFLICT and _refusal_name(response) in _RETRYABLE_409
 
 
+def _retryable_name(response: httpx.Response) -> str:
+    """What the failure is logged as once the attempts run out."""
+    if response.status_code == httpx.codes.CONFLICT:
+        return "HTTPStatusError (409 concurrent_idempotent_requests: a request under this key was still in flight)"
+    return "HTTPStatusError"
+
+
 def _payload(
     to: str, subject: str, text: str, headers: Mapping[str, str] | None
 ) -> dict[str, object]:
@@ -97,17 +107,23 @@ def _payload(
 async def _attempt(
     to: str, subject: str, text: str, *, idempotency_key: str, headers: Mapping[str, str] | None
 ) -> httpx.Response:
-    """One POST to Resend. The payload is built from the call's arguments each time, so
-    every attempt under a key carries the same bytes."""
-    async with _client() as client:
-        return await client.post(
-            RESEND_EMAILS_URL,
-            headers={
-                "Authorization": f"Bearer {_setting('RESEND_API_KEY')}",
-                "Idempotency-Key": idempotency_key,
-            },
-            json=_payload(to, subject, text, headers),
-        )
+    """One POST to Resend, within `HTTP_TIMEOUT_SECONDS` in all. The payload is built
+    from the call's arguments each time, so every attempt under a key carries the same
+    bytes."""
+    try:
+        async with asyncio.timeout(HTTP_TIMEOUT_SECONDS), _client() as client:
+            return await client.post(
+                RESEND_EMAILS_URL,
+                headers={
+                    "Authorization": f"Bearer {_setting('RESEND_API_KEY')}",
+                    "Idempotency-Key": idempotency_key,
+                },
+                json=_payload(to, subject, text, headers),
+            )
+    except TimeoutError as exc:
+        # The deadline, which httpx's own timeout is not: that one bounds an idle
+        # connection, not a response that keeps arriving.
+        raise _Retryable("TimeoutError") from exc
 
 
 class _Retryable(Exception):
@@ -137,7 +153,8 @@ async def _ask(
         logger.info("Email not repeated: its idempotency key was already used")
         return True
     if _is_retryable(response):
-        raise _Retryable("HTTPStatusError")  # what raise_for_status would have raised
+        # what raise_for_status would have raised; the 409 says why the mail may still go out
+        raise _Retryable(_retryable_name(response))
     response.raise_for_status()
     return True
 
@@ -147,6 +164,7 @@ async def _send_with_retries(
 ) -> bool:
     """The attempts and their waits. Any refusal that is not worth another attempt
     propagates, as the exception the caller logs."""
+    failure = "no attempt was made"  # MAX_ATTEMPTS < 1 is a misconfiguration, said not hidden
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             return await _ask(to, subject, text, idempotency_key=idempotency_key, headers=headers)

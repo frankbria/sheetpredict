@@ -146,7 +146,8 @@ is part of the go-live checklist in #771, not code.
   the address is used for.
 - A new kind of message goes through `email_service.send` and decides its own opt-out.
   Nothing else sends mail.
-- Messages are sent with a 10-second timeout per attempt. The training task and the batch
+- Messages are sent under a 10-second deadline per attempt — the whole attempt, not one
+  idle read, so a response that keeps trickling in is cut off too. The training task and the
   run send inline from the worker that ended the job; the reaper's go out from the
   background sender (#1205). A send the provider did not take is retried in process for a
   few seconds; a message still lost after that — an outage longer than the retries, or a
