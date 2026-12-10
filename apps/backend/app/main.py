@@ -242,8 +242,10 @@ async def lifespan(app: FastAPI):
     await _stop_reaper(app)
     from app.api.routes.production import flush_usage_tracking
 
-    await flush_usage_tracking()
-    await _stop_job_mail()
+    try:
+        await flush_usage_tracking()
+    finally:  # a step that fails must not cost the mail its counted, bounded drop
+        await _stop_job_mail()
 
     # Cleanup
     client.close()

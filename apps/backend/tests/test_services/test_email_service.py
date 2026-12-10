@@ -395,6 +395,22 @@ class TestARetry:
         assert sent is False
         assert f"Email not sent: {logged}" in caplog.text
 
+    async def test_a_name_the_provider_made_up_is_not_written_to_the_log(
+        self, configured, monkeypatch, caplog
+    ):
+        # The log rule: the class or the status, never a body's text. `name` is the
+        # body's, so only this module's own vocabulary for it reaches the log.
+        forged = "someone@customer.example\nWARNING forged line"
+        _resend(monkeypatch, _then(httpx.Response(503, json={"name": forged})))
+
+        with caplog.at_level(logging.WARNING, logger=email_service.logger.name):
+            sent = await email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
+
+        assert sent is False
+        assert "Email not sent: HTTPStatusError (503)" in caplog.text
+        assert "customer.example" not in caplog.text
+        assert "forged" not in caplog.text
+
 
 def _trickling_provider(seconds: float) -> ThreadingHTTPServer:
     """A local provider that answers with the status line at once, then one byte every

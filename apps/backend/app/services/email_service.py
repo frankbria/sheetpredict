@@ -84,10 +84,12 @@ def _is_retryable(response: httpx.Response) -> bool:
 
 
 def _retryable_name(response: httpx.Response) -> str:
-    """What the failure is logged as once the attempts run out: the status and the name
-    Resend gave it — and for an in-flight key, why the mail may still go out."""
+    """What the failure is logged as once the attempts run out: the status, and which of
+    this module's own names for an answer it was. The body's text never reaches a log
+    (the module's rule), so a name this module does not know is left out."""
     name = _refusal_name(response)
-    logged = f"HTTPStatusError ({response.status_code} {name})" if name else f"HTTPStatusError ({response.status_code})"
+    known = name if name in _RETRYABLE_429 | _RETRYABLE_409 else None
+    logged = f"HTTPStatusError ({response.status_code} {known})" if known else f"HTTPStatusError ({response.status_code})"
     if response.status_code == httpx.codes.CONFLICT:
         logged += ": a request under this key was still in flight"
     return logged
@@ -105,6 +107,15 @@ def _payload(
     if headers:
         message["headers"] = dict(headers)
     return message
+
+
+class _Retryable(Exception):
+    """An answer worth another attempt; `log_name` is what the failure is logged as
+    once the attempts run out."""
+
+    def __init__(self, log_name: str) -> None:
+        super().__init__(log_name)
+        self.log_name = log_name
 
 
 async def _attempt(
@@ -127,15 +138,6 @@ async def _attempt(
         # The deadline, which httpx's own timeout is not: that one bounds an idle
         # connection, not a response that keeps arriving.
         raise _Retryable("TimeoutError") from exc
-
-
-class _Retryable(Exception):
-    """An answer worth another attempt; `log_name` is what the failure is logged as
-    once the attempts run out."""
-
-    def __init__(self, log_name: str) -> None:
-        super().__init__(log_name)
-        self.log_name = log_name
 
 
 async def _ask(

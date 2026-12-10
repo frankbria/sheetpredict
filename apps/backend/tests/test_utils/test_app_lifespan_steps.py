@@ -183,6 +183,35 @@ async def test_shutdown_pays_the_usage_writes_before_it_waits_for_the_mail(monke
     assert steps == ["usage writes flushed", "mail drained", "database closed"]
 
 
+@pytest.mark.asyncio
+async def test_a_failed_usage_flush_still_drains_the_mail(monkeypatch):
+    steps: list[str] = []
+    client = SimpleNamespace(close=MagicMock())
+    monkeypatch.setattr(main, "_connect_database", AsyncMock(return_value=client))
+    monkeypatch.setattr(main, "initialize_openai_client", lambda: None)
+    monkeypatch.setattr(main, "init_cache", AsyncMock())
+    monkeypatch.setattr(main, "cleanup_cache", AsyncMock())
+    monkeypatch.setattr(main, "_reap_stale_jobs_once", AsyncMock())
+
+    async def failing_flush() -> None:
+        steps.append("usage flush failed")
+        raise RuntimeError("boom")
+
+    async def spy(timeout=None) -> int:
+        steps.append("mail drained")
+        return 0
+
+    monkeypatch.setattr(production, "flush_usage_tracking", failing_flush)
+    monkeypatch.setattr(job_notifications, "wait_for_mail", spy)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        async with main.lifespan(SimpleNamespace(state=SimpleNamespace())):
+            pass
+
+    # The step that failed is reported; the mail still got its counted, bounded drop.
+    assert steps == ["usage flush failed", "mail drained"]
+
+
 def test_the_container_gives_the_shutdown_enough_time():
     """On SIGTERM a worker first drains in-flight requests, then the lifespan waits up to
     MAIL_SHUTDOWN_GRACE_SECONDS + CANCEL_SETTLE_SECONDS for job mail (#1205). Compose's
