@@ -2,8 +2,8 @@
 import asyncio
 import os
 import sys
-from contextlib import asynccontextmanager
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from functools import partial
 from dotenv import load_dotenv
 from pathlib import Path
@@ -195,9 +195,10 @@ async def _stop_reaper(app: FastAPI) -> None:
 
 
 async def _regardless(steps: Sequence[Callable[[], Awaitable[object]]]) -> None:
-    """Await each step, whatever the ones before did. The first failure is the one raised;
-    each later one is noted on it by its class, so none is lost (an exit stack would
-    drop the earlier ones)."""
+    """Await each step, whatever an ordinary failure of the ones before did. The first
+    failure is the one raised; each later one is noted on it by its class, so none is
+    lost (an exit stack would drop the earlier ones). A cancellation of the shutdown is
+    not held back: it means stop now, and it ends the steps at once."""
     failure: BaseException | None = None
     for step in steps:
         try:
@@ -257,8 +258,8 @@ async def lifespan(app: FastAPI):
     # Stop the background reaper, pay the usage writes (#279), then give the mail a
     # bounded time to go out before the database it reads from closes (#1205) — in that
     # order, so a stop the container cuts short loses mail the drain has already counted,
-    # never a billing write. Then release what the app holds. Whatever a step does, the
-    # rest run: the first failure is the one raised, the later ones noted on it.
+    # never a billing write. Then release what the app holds. Whatever a step's ordinary
+    # failure, the rest run: the first failure is the one raised, the later ones noted on it.
     from app.api.routes.production import flush_usage_tracking
 
     async def close_database() -> None:
