@@ -267,6 +267,7 @@ async def wait_for_mail(timeout: float | None = None) -> int:
     loop = asyncio.get_running_loop()
     sender = _senders.get(loop)
     if sender is None or not sender.tasks:
+        _senders.pop(loop, None)  # nothing in flight: forget the sender and the loop it may pin
         return 0
     if timeout is None:
         while sender.tasks:

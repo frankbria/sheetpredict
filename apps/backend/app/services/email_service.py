@@ -84,10 +84,13 @@ def _is_retryable(response: httpx.Response) -> bool:
 
 
 def _retryable_name(response: httpx.Response) -> str:
-    """What the failure is logged as once the attempts run out."""
+    """What the failure is logged as once the attempts run out: the status and the name
+    Resend gave it — and for an in-flight key, why the mail may still go out."""
+    name = _refusal_name(response)
+    logged = f"HTTPStatusError ({response.status_code} {name})" if name else f"HTTPStatusError ({response.status_code})"
     if response.status_code == httpx.codes.CONFLICT:
-        return "HTTPStatusError (409 concurrent_idempotent_requests: a request under this key was still in flight)"
-    return "HTTPStatusError"
+        logged += ": a request under this key was still in flight"
+    return logged
 
 
 def _payload(

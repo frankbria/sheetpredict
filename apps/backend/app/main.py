@@ -235,17 +235,17 @@ async def lifespan(app: FastAPI):
 
     yield
 
-    # Stop the background reaper first, then give the mail it handed off a bounded time
-    # to go out before the database it reads from closes (#1205).
+    # Stop the background reaper, pay the usage writes (#279), then give the mail a
+    # bounded time to go out before the database it reads from closes (#1205) — in that
+    # order, so a stop the container cuts short loses mail the drain has already counted,
+    # never a billing write.
     await _stop_reaper(app)
-    await _stop_job_mail()
-
-    # Cleanup
-    # Drain any in-flight fire-and-forget API-key usage writes before the Mongo
-    # client closes, so a graceful shutdown doesn't drop pending $inc/$set (#279).
     from app.api.routes.production import flush_usage_tracking
 
     await flush_usage_tracking()
+    await _stop_job_mail()
+
+    # Cleanup
     client.close()
     await cleanup_cache()
     await _close_rate_limit_store(app)

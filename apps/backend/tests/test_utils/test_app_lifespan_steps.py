@@ -6,13 +6,18 @@ test of their own: the periodic stale-job sweep and closing the rate-limit store
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import yaml
 
 from app import main
+from app.api.routes import production
 from app.services import email_service, job_notifications, job_reaper
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 @pytest.fixture
@@ -148,3 +153,46 @@ async def test_shutdown_drains_the_mail_before_it_closes_the_database(monkeypatc
     # Once, for the grace period, and before the database client closed under it.
     assert drains == [(job_notifications.MAIL_SHUTDOWN_GRACE_SECONDS, False)]
     assert client.close.called
+
+
+@pytest.mark.asyncio
+async def test_shutdown_pays_the_usage_writes_before_it_waits_for_the_mail(monkeypatch):
+    # A stop the container cuts short may lose mail — the drain has counted and logged
+    # it — never the usage writes #279 flushes, so those are paid first.
+    steps: list[str] = []
+    client = SimpleNamespace(close=MagicMock(side_effect=lambda: steps.append("database closed")))
+    monkeypatch.setattr(main, "_connect_database", AsyncMock(return_value=client))
+    monkeypatch.setattr(main, "initialize_openai_client", lambda: None)
+    monkeypatch.setattr(main, "init_cache", AsyncMock())
+    monkeypatch.setattr(main, "cleanup_cache", AsyncMock())
+    monkeypatch.setattr(main, "_reap_stale_jobs_once", AsyncMock())
+
+    async def flush() -> None:
+        steps.append("usage writes flushed")
+
+    async def spy(timeout=None) -> int:
+        steps.append("mail drained")
+        return 0
+
+    monkeypatch.setattr(production, "flush_usage_tracking", flush)
+    monkeypatch.setattr(job_notifications, "wait_for_mail", spy)
+
+    async with main.lifespan(SimpleNamespace(state=SimpleNamespace())):
+        pass
+
+    assert steps == ["usage writes flushed", "mail drained", "database closed"]
+
+
+def test_the_container_gives_the_shutdown_enough_time():
+    """On SIGTERM a worker first drains in-flight requests, then the lifespan waits up to
+    MAIL_SHUTDOWN_GRACE_SECONDS + CANCEL_SETTLE_SECONDS for job mail (#1205). Compose's
+    default stop grace is 10 s, which a request drain plus that wait can outrun: the
+    SIGKILL then loses the mail without the count the drain logs. The backend's
+    `stop_grace_period` must cover both — gunicorn's own graceful timeout (30 s, its
+    default) is the number to stay at or above."""
+    compose = yaml.safe_load((REPO_ROOT / "docker-compose.deploy.yml").read_text())
+    grace = compose["services"]["backend"]["stop_grace_period"]
+
+    seconds = float(str(grace).rstrip("s"))
+    needed = job_notifications.MAIL_SHUTDOWN_GRACE_SECONDS + job_notifications.CANCEL_SETTLE_SECONDS
+    assert seconds >= 30, (grace, needed)

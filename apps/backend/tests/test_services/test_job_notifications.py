@@ -441,3 +441,13 @@ class TestTheBackgroundSender:
 
         assert await job_notifications.wait_for_mail(timeout=0) == 1
         assert asyncio.get_running_loop() not in job_notifications._senders
+
+    @pytest.mark.parametrize("timeout", [None, 0], ids=["untimed", "timed"])
+    async def test_a_drain_that_finds_nothing_in_flight_forgets_the_sender_too(self, timeout):
+        # A Semaphore that has been waited on keeps its loop alive, so a sender left
+        # registered with nothing left to send pins that loop for the life of the process.
+        job_notifications._sender()
+
+        assert await job_notifications.wait_for_mail(timeout=timeout) == 0
+
+        assert asyncio.get_running_loop() not in job_notifications._senders

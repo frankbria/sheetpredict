@@ -373,6 +373,28 @@ class TestARetry:
         assert "Email not sent: HTTPStatusError (409 concurrent_idempotent_requests" in caplog.text
         assert "still in flight" in caplog.text
 
+    @pytest.mark.parametrize(
+        ("answer", "logged"),
+        [
+            (httpx.Response(503, text="unavailable"), "HTTPStatusError (503)"),
+            (
+                httpx.Response(429, json={**_RATE_LIMITED, "message": "Too many requests"}),
+                "HTTPStatusError (429 rate_limit_exceeded)",
+            ),
+        ],
+        ids=["server-error", "rate-limited"],
+    )
+    async def test_a_status_that_ran_out_of_attempts_is_logged_with_its_number(
+        self, configured, monkeypatch, caplog, answer, logged
+    ):
+        _resend(monkeypatch, _then(answer))
+
+        with caplog.at_level(logging.WARNING, logger=email_service.logger.name):
+            sent = await email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
+
+        assert sent is False
+        assert f"Email not sent: {logged}" in caplog.text
+
 
 def _trickling_provider(seconds: float) -> ThreadingHTTPServer:
     """A local provider that answers with the status line at once, then one byte every

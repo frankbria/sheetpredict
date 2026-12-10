@@ -104,7 +104,10 @@ sweep never wait on the provider; the training task and the batch run still send
 mail still being sent, then drops it and logs how many — before the database closes,
 because a send reads the account's address and preference. What it drops gets one more
 second to close its connections and no longer; a send that refuses cancellation cannot
-hold shutdown up.
+hold shutdown up. The wait comes after the usage writes are flushed (#279), so a stop that
+is cut short loses mail, never a billing write; and the backend's `stop_grace_period`
+(30 s, `docker-compose.deploy.yml`) covers a request drain plus this wait, which Compose's
+default 10 s does not.
 
 ### 5. Opt-out, default on
 
