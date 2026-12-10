@@ -102,7 +102,9 @@ right after its claim, at most 4 sends in flight per worker, so a pass and the s
 sweep never wait on the provider; the training task and the batch run still send inline
 (a batch job's inside its execution slot). At shutdown the app waits up to 5 seconds for
 mail still being sent, then drops it and logs how many — before the database closes,
-because a send reads the account's address and preference.
+because a send reads the account's address and preference. What it drops gets one more
+second to close its connections and no longer; a send that refuses cancellation cannot
+hold shutdown up.
 
 ### 5. Opt-out, default on
 

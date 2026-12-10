@@ -38,6 +38,9 @@ MAX_LABEL_LENGTH = 120
 MAX_SENDS_AT_ONCE = 4
 #: How long shutdown waits for mail still being sent before it drops the rest (#1205).
 MAIL_SHUTDOWN_GRACE_SECONDS = 5.0
+#: How long a timed drain then gives what it dropped to close its connections: a send
+#: that refuses cancellation cannot hold the caller up longer than this.
+CANCEL_SETTLE_SECONDS = 1.0
 
 
 async def wants_job_emails(user_id: str) -> bool:
@@ -213,7 +216,8 @@ class _Sender:
 
 # Per event loop, not one per process: a Semaphore binds to the first loop that waits on
 # it, and the test suite runs many loops in one process (the pattern of
-# batch_prediction._batch_semaphore).
+# batch_prediction._batch_semaphore). A timed drain forgets its loop's entry, because the
+# Semaphore's own reference to its loop would otherwise keep a closed loop alive here.
 _senders: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Sender]" = (
     weakref.WeakKeyDictionary()
 )
@@ -230,8 +234,16 @@ def _sender() -> _Sender:
 
 
 async def _send_in_turn(sender: _Sender, notification: Coroutine[None, None, None]) -> None:
-    async with sender.slots:
+    try:
+        await sender.slots.acquire()
+    except asyncio.CancelledError:
+        # Dropped while queued behind the cap: nothing else will ever await it.
+        notification.close()
+        raise
+    try:
         await _quietly(notification)
+    finally:
+        sender.slots.release()
 
 
 def send_in_background(notification: Coroutine[None, None, None]) -> None:
@@ -252,9 +264,12 @@ def send_in_background(notification: Coroutine[None, None, None]) -> None:
 
 async def wait_for_mail(timeout: float | None = None) -> int:
     """Wait for every notification handed off on this loop. Without a timeout, wait for
-    all of them and return 0; with one, cancel what is still pending when it runs out
-    (queued behind the cap or mid-request) and return how many were dropped."""
-    sender = _senders.get(asyncio.get_running_loop())
+    all of them and return 0. With one, wait that long, then drop what is still pending
+    (queued behind the cap or mid-request) and return how many — and forget this loop's
+    sender, so a closed loop can be collected (a Semaphore keeps a reference to its loop
+    once it has been waited on)."""
+    loop = asyncio.get_running_loop()
+    sender = _senders.get(loop)
     if sender is None or not sender.tasks:
         return 0
     if timeout is None:
@@ -262,11 +277,15 @@ async def wait_for_mail(timeout: float | None = None) -> int:
             await asyncio.gather(*list(sender.tasks), return_exceptions=True)
         return 0
     _, pending = await asyncio.wait(set(sender.tasks), timeout=timeout)
-    return await _cancel(pending)
+    _senders.pop(loop, None)
+    return await _drop(pending)
 
 
-async def _cancel(tasks: set[asyncio.Task[None]]) -> int:
+async def _drop(tasks: set[asyncio.Task[None]]) -> int:
+    """Cancel what is left and give it CANCEL_SETTLE_SECONDS to close its connections;
+    after that the caller is not held up any longer, whatever the tasks do."""
     for task in tasks:
         task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
+    if tasks:
+        await asyncio.wait(tasks, timeout=CANCEL_SETTLE_SECONDS)
     return len(tasks)
