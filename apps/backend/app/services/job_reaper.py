@@ -180,9 +180,10 @@ async def _reap(
 ) -> int:
     """Claim each stale job with one conditional write that also records the refund
     it owes, then pay that refund and hand the owner's mail to the background sender
-    (#494; #1205 — `mail_owner` neither raises nor awaits, so the pass never waits on
-    the provider and a cancellation between two claims loses no mail; the one window
-    left is a cancellation during the claim's write itself, ADR-004). Another worker's
+    (#494; #1205 — `mail_owner` is not awaited and a failure of it is logged, never
+    raised, so the pass never waits on the provider, a cancellation between two claims
+    loses no mail, and the refund's own failure is never replaced; the one window left
+    is a cancellation during the claim's write itself, ADR-004). Another worker's
     claim between the read and the write makes the write match nothing, and this one
     moves on."""
     reaped = 0
@@ -194,7 +195,14 @@ async def _reap(
                 await owed_refunds.settle(coll, {"_id": doc["_id"]}, refund)
             finally:
                 # The job reads FAILED from here on and no later pass sees it again, so
-                # a refund that could not be paid now must not cost the owner the mail.
-                mail_owner(doc)
+                # a refund that could not be paid now must not cost the owner the mail —
+                # and a hand-off that fails must neither replace the refund's own failure
+                # nor end the sweep.
+                try:
+                    mail_owner(doc)
+                except Exception as exc:  # noqa: BLE001 - the class only, as every mail failure is logged
+                    logger.warning(
+                        "stale-job reaper: an owner's mail was not handed off: %s", type(exc).__name__
+                    )
             reaped += 1
     return reaped

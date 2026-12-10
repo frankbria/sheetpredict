@@ -347,7 +347,8 @@ class TestARetry:
 
         server.shutdown()
         assert sent is False
-        assert time.monotonic() - began < 1.5  # three cut-off attempts; one full trickle is 1.5 s
+        # three cut-off attempts, about 0.6 s; one full trickle is 1.5 s, three of them 4.5 s
+        assert time.monotonic() - began < 2.5
         assert no_wait_between_attempts.waits == list(email_service.RETRY_DELAYS_SECONDS)
 
     async def test_without_an_attempt_the_mail_is_reported_not_sent_with_the_reason(

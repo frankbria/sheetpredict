@@ -7,6 +7,7 @@ run, and the stale-job reaper.
 """
 
 import asyncio
+import logging
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -22,7 +23,7 @@ from app.api.routes.model_training import TrainModelRequest, train_model_task
 from app.models.batch_job import BatchJob, JobProgress, JobStatus, JobType
 from app.models.notification_preference import NotificationPreference
 from app.models.training_job import TrainingJob
-from app.services import email_service, job_notifications
+from app.services import email_service, job_notifications, job_reaper
 from app.services.batch_prediction import BatchPredictionService
 from app.services.job_reaper import reap_stale_jobs
 from app.services.model_training.automl_engine import TrainingCancelledError
@@ -506,6 +507,59 @@ async def test_a_refund_that_cannot_be_paid_does_not_cost_the_owner_the_mail(own
 
     assert (await TrainingJob.get(job.id)).status == JobStatus.FAILED
     assert [message["key"] for message in outbox] == ["training-model_refund_down-failed"]
+
+
+async def test_a_hand_off_that_fails_does_not_replace_the_refunds_own_failure(
+    owner, outbox, monkeypatch
+):
+    # The hand-off sits in the `finally` of the claim, so a raise from it would replace
+    # the refund's exception. "The hand-off never raises" is made true, not assumed.
+    from app.billing import owed_refunds
+
+    job = TrainingJob(
+        model_id="model_unhanded_refund", user_id=owner, dataset_id="d", target_column="y",
+        status=JobStatus.RUNNING,
+    )
+    job.last_heartbeat = utcnow() - timedelta(hours=2)
+    await job.insert()
+    monkeypatch.setattr(owed_refunds, "settle", AsyncMock(side_effect=ConnectionError("mongo is away")))
+
+    def refusing(doc: dict) -> None:
+        raise RuntimeError("no running loop")
+
+    monkeypatch.setattr(job_reaper, "_mail_training_owner", refusing)
+
+    with pytest.raises(ConnectionError, match="mongo is away"):
+        await reap_stale_jobs(timeout_seconds=60)
+
+    assert (await TrainingJob.get(job.id)).status == JobStatus.FAILED
+    assert outbox == []
+
+
+async def test_a_hand_off_that_fails_is_logged_and_the_pass_goes_on(owner, outbox, monkeypatch, caplog):
+    stale = utcnow() - timedelta(hours=2)
+    for n in range(2):
+        job = TrainingJob(
+            model_id=f"model_unhanded_{n}", user_id=owner, dataset_id="d", target_column="y",
+            status=JobStatus.RUNNING,
+        )
+        job.last_heartbeat = stale
+        await job.insert()
+
+    def refusing(doc: dict) -> None:
+        raise RuntimeError("no running loop")
+
+    monkeypatch.setattr(job_reaper, "_mail_training_owner", refusing)
+
+    with caplog.at_level(logging.WARNING, logger=job_reaper.logger.name):
+        summary = await reap_stale_jobs(timeout_seconds=60)
+
+    assert summary.training == 2  # the first failure did not end the sweep
+    assert caplog.text.count("was not handed off: RuntimeError") == 2
+    assert "no running loop" not in caplog.text  # the class only, as every mail failure is logged
+    jobs = await TrainingJob.find(TrainingJob.user_id == owner).to_list()
+    assert [job.status for job in jobs] == [JobStatus.FAILED] * 2
+    assert outbox == []
 
 
 @pytest.mark.parametrize("kind", ["training", "batch"])

@@ -24,7 +24,8 @@ _KEY_ALREADY_USED = "invalid_idempotent_request"
 #: Attempts for a send the provider did not take, and the waits between them (#1205).
 MAX_ATTEMPTS = 3
 RETRY_DELAYS_SECONDS = (1.0, 2.0)
-assert len(RETRY_DELAYS_SECONDS) == MAX_ATTEMPTS - 1 >= 1, "one wait between each pair of attempts"
+if len(RETRY_DELAYS_SECONDS) != MAX_ATTEMPTS - 1 or MAX_ATTEMPTS < 2:  # not an assert: -O keeps it
+    raise RuntimeError("email_service: one wait is needed between each pair of attempts")
 # https://resend.com/docs/api-reference/errors: one status carries several meanings, so
 # the body's name decides. The per-second limit is worth asking again; the quota
 # refusals that share its status are not.
