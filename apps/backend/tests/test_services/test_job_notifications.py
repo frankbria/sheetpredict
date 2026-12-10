@@ -5,12 +5,14 @@ row in the NextAuth `users` collection. Only the provider is replaced, at
 `email_service.send`, so every assertion is on the message that would have gone out.
 """
 
+import ast
 import asyncio
 import gc
 import logging
 import time
 import warnings
 from collections.abc import AsyncIterator, Coroutine
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -467,3 +469,36 @@ class TestTheBackgroundSender:
         gated_provider.answer.set()
         assert await draining == 0
         assert gated_provider.sent == ["k1", "k2"]
+
+
+def _hands_mail_off(tree: ast.AST) -> bool:
+    """Any way a module can name the sender's hand-off: the bare name (an import), an
+    attribute on any alias of the module, or an import of the name under any alias. A
+    name assembled at runtime from strings is past what a convention guard can read."""
+    for node in ast.walk(tree):
+        named = (isinstance(node, ast.Attribute) and node.attr == "send_in_background") or (
+            isinstance(node, ast.Name) and node.id == "send_in_background"
+        )
+        imported = isinstance(node, ast.ImportFrom) and (node.module or "").endswith(
+            "job_notifications"
+        ) and any(alias.name == "send_in_background" for alias in node.names)
+        if named or imported:
+            return True
+    return False
+
+
+def test_the_reaper_is_the_only_caller_of_the_background_sender():
+    """The convention stands on this: every other sender of mail awaits inline
+    (`apps/backend/CLAUDE.md`, Jobs). A hand-off outside the reaper is a design change,
+    made there on purpose — not by a new service finding the function. Read from the
+    syntax tree, so an alias of the name or of the module does not slip past it."""
+    app = Path(email_service.__file__).resolve().parents[1]
+    the_sender_itself = Path(job_notifications.__file__).resolve().relative_to(app)
+    callers = [
+        str(path.relative_to(app))
+        for path in sorted(app.rglob("*.py"))
+        if path.relative_to(app) != the_sender_itself
+        and _hands_mail_off(ast.parse(path.read_text(encoding="utf-8")))
+    ]
+
+    assert callers == ["services/job_reaper.py"]

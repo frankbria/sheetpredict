@@ -281,6 +281,33 @@ async def test_a_cancellation_ends_the_shutdown_at_once(releasing, monkeypatch):
     assert releasing.steps == []  # nothing after the drain ran
 
 
+@pytest.mark.asyncio
+async def test_shutdown_stops_the_reaper_before_any_other_step(releasing, monkeypatch):
+    # The reaper is the one thing that hands mail off. Stopped first, nothing is handed
+    # off after the drain, so nothing is left for the database close to cut off.
+    real_stop = main._stop_reaper
+
+    async def stopped(app) -> None:
+        await real_stop(app)  # the periodic task is cancelled here, as in a real shutdown
+        releasing.steps.append("reaper stopped")
+
+    monkeypatch.setattr(main, "_stop_reaper", stopped)
+    releasing.flush.side_effect = lambda: releasing.steps.append("usage flushed")
+    releasing.cleanup.side_effect = lambda: releasing.steps.append("cache closed")
+
+    async with main.lifespan(SimpleNamespace(state=SimpleNamespace())):
+        pass
+
+    assert releasing.steps == [
+        "reaper stopped",
+        "usage flushed",
+        "mail drained",
+        "database closed",
+        "cache closed",
+        "rate-limit store closed",
+    ]
+
+
 def test_the_container_gives_the_shutdown_enough_time():
     """On SIGTERM a worker first drains in-flight requests, then the lifespan waits up to
     MAIL_SHUTDOWN_GRACE_SECONDS + CANCEL_SETTLE_SECONDS for job mail (#1205). Compose's
