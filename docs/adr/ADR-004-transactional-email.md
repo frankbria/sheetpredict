@@ -3,7 +3,7 @@
 - **Status:** Accepted (the dunning section is the standing default; see "Open to the owner")
 - **Date:** 2026-11-11
 - **Implements:** [#494](https://github.com/frankbria/narrative-modeling-app/issues/494)
-- **Amended:** 2026-11-12 by [#1204](https://github.com/frankbria/narrative-modeling-app/issues/1204), section 3 only: a refused key reuse is read as a duplicate (it was logged as a send that did not happen), the label is capped, and the retried-batch case is stated. No decision changed.
+- **Amended:** 2026-11-12 by [#1204](https://github.com/frankbria/narrative-modeling-app/issues/1204), section 3 only: a refused key reuse is read as a duplicate (it was logged as a send that did not happen), the label is capped, and the retried-batch case is stated. No decision changed. 2026-12-09 by [#1205](https://github.com/frankbria/sheetpredict/issues/1205), sections 3 and 4 and Consequences: the reaper's owner mail goes out from a background sender, a send the provider did not take is retried in process under the same key, and a durable retry is recorded as open to the owner.
 
 ## Context
 
@@ -57,8 +57,23 @@ not), Resend refuses the second as a reuse of the key (HTTP 409,
 `invalid_idempotent_request`): the first message is the one delivered. `email_service.send`
 reads that refusal as a duplicate, logs it at INFO and reports the mail as sent; it is
 not a lost mail and no warning is written for it (#1204). A 409 that says the first
-request is still in flight (`concurrent_idempotent_requests`) stays a warning, because
-the second caller cannot know how the first one ends.
+request is still in flight (`concurrent_idempotent_requests`) is asked again, under the
+same key, after 1 s and again after 2 s: by then the key has either delivered (the
+original answer comes back) or is refused as a reuse, and both mean the owner was mailed.
+If every attempt gets that 409, the mail is logged not sent under its status alone
+(`HTTPStatusError (409)`): the first request may yet deliver it.
+
+**A send the provider did not take is retried in process (#1205).** Under the same
+idempotency key, at most 3 attempts with waits of 1 s and 2 s — for a transport error (an
+answer whose body cannot be decoded, included), a 5xx, a 429 `rate_limit_exceeded` and a 409
+`concurrent_idempotent_requests`. Anything
+else is final: a 400, 401, 403, 404 or 422, the quota refusals `daily_quota_exceeded`
+and `monthly_quota_exceeded` (which share the rate limit's 429), an unverified sender, or
+a body this service does not know. Retrying under the same key is safe for the reason the
+duplicate above is: Resend keeps a key for 24 hours and answers a repeat under it with the
+original response, without sending again. It covers an outage of a few seconds and
+nothing longer; a mail still refused after the third attempt is logged once and not sent
+later (see Open to the owner).
 
 The label is put on one line and cut to 120 characters (`MAX_LABEL_LENGTH`, the last one
 an ellipsis) before it goes into the subject and the body: a model name or a filename is
@@ -66,11 +81,12 @@ typed by the user, and a filename may be 255 characters long.
 
 **The first failure of a batch job that was retried at once is not mailed (#1204).** A
 batch job's mail is sent after the FAILED write (from the run, after its completion
-webhook; from the reaper, right after its claim) and reports the ending that is stored at
-that moment. Only the account's own retry request moves a FAILED batch job back to
-PENDING; nothing retries one automatically. If that request lands between the FAILED
-write and the mail step, most likely while the run waits on a slow webhook, the mail step
-finds a job in flight and sends nothing.
+webhook; from the reaper, when the background sender reaches it — after a large sweep that
+can be seconds after its claim, #1205) and reports the ending that is stored at that
+moment. Only the account's own retry request moves a FAILED batch job back to PENDING;
+nothing retries one automatically. If that request lands between the FAILED write and the
+mail step — most likely while the run waits on a slow webhook, or, for the reaper, while
+the sender works through a sweep — the mail step finds a job in flight and sends nothing.
 That is left as it is, for the reason a cancelled job sends nothing: the person who
 pressed retry has seen the failure. The retried run's own ending is mailed, under its own
 key.
@@ -82,6 +98,19 @@ the job's terminal state is written (for a batch job, after the run and outside 
 clock, so a deadline cannot cancel the mail). A provider outage, a bad key or an unreachable
 database costs the mail and nothing else. Failures are logged by exception class only,
 because provider error bodies can quote the recipient.
+
+Two things keep a notification from slowing or outliving the work it reports (#1205). The
+stale-job reaper hands each owner's mail to a background sender in `job_notifications`
+right after its claim, at most 4 sends in flight per worker, so a pass and the startup
+sweep never wait on the provider; the training task and the batch run still send inline
+(a batch job's inside its execution slot). At shutdown the app waits up to 5 seconds for
+mail still being sent, then drops it and logs how many — before the database closes,
+because a send reads the account's address and preference. What it drops gets one more
+second to close its connections and no longer; a send that refuses cancellation cannot
+hold shutdown up. The wait comes after the usage writes are flushed (#279), so a stop that
+is cut short loses mail, never a billing write; and the backend's `stop_grace_period`
+(30 s, `docker-compose.deploy.yml`) covers a request drain plus this wait, which Compose's
+default 10 s does not.
 
 ### 5. Opt-out, default on
 
@@ -123,8 +152,14 @@ is part of the go-live checklist in #771, not code.
   the address is used for.
 - A new kind of message goes through `email_service.send` and decides its own opt-out.
   Nothing else sends mail.
-- Messages are sent inline from the worker that ended the job, with a 10-second timeout
-  and no retry. A message lost to a provider outage is not sent later.
+- Messages are sent under a 10-second deadline per attempt — the whole attempt, not one
+  idle read, so a response that keeps trickling in is cut off too. The training task and the
+  run send inline from the worker that ended the job; the reaper's go out from the
+  background sender (#1205). A send the provider did not take is retried in process for a
+  few seconds; a message still lost after that — an outage longer than the retries, or a
+  mail dropped at the 5-second shutdown deadline — is not sent later. The retry lengthens
+  the inline callers' worst case during an outage to 3 × 10 s + 1 s + 2 s = 33 s per mail,
+  during which a batch job holds its execution slot.
 - The link in a message is `PUBLIC_API_URL` without its `/api/v1`, which assumes the app
   and the API share an origin. They do on every deployment today, and
   `test_app_and_api_share_an_origin.py` fails if a deploy template splits them; the app
@@ -137,3 +172,10 @@ is part of the go-live checklist in #771, not code.
   mail, that is a new message on `invoice.payment_failed` in the webhook.
 - Not built here, from the wider list on #494: a welcome message, an 80 % quota warning,
   and institution-email verification for an academic tier (#796).
+- **A durable retry is not built (#1205).** The in-process retry covers an outage of a few
+  seconds; a mail lost to a longer one, or dropped at the shutdown deadline, is logged and
+  gone. So is the one mail the hand-off cannot cover: the reaper cancelled during a claim's
+  write, after the server stored FAILED and before the client saw it (the refund is
+  recovered by the next start's `settle_pending`; the mail is not). Surviving a restart or
+  an outage needs a stored record of who is owed which mail (an outbox) and a sender that
+  works through it.

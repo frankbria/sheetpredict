@@ -6,6 +6,10 @@ provider seam (`email_service.send`). Three places end a job: the training task,
 run, and the stale-job reaper.
 """
 
+import asyncio
+import logging
+import time
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -19,7 +23,7 @@ from app.api.routes.model_training import TrainModelRequest, train_model_task
 from app.models.batch_job import BatchJob, JobProgress, JobStatus, JobType
 from app.models.notification_preference import NotificationPreference
 from app.models.training_job import TrainingJob
-from app.services import email_service, job_notifications
+from app.services import email_service, job_notifications, job_reaper
 from app.services.batch_prediction import BatchPredictionService
 from app.services.job_reaper import reap_stale_jobs
 from app.services.model_training.automl_engine import TrainingCancelledError
@@ -52,6 +56,54 @@ def broken_provider(monkeypatch) -> None:
     monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
     monkeypatch.setenv("EMAIL_FROM", "SheetPredict <jobs@mail.example>")
     monkeypatch.setattr(email_service, "send", AsyncMock(side_effect=RuntimeError("provider down")))
+
+
+@pytest.fixture
+async def slow_provider(monkeypatch) -> AsyncIterator[SimpleNamespace]:
+    """A configured sender that answers nothing until the test opens `answer`, and
+    counts how many sends were in flight at once (#1205). A test that ends without
+    opening it still gets its sends drained."""
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
+    monkeypatch.setenv("EMAIL_FROM", "SheetPredict <jobs@mail.example>")
+    gate = SimpleNamespace(
+        answer=asyncio.Event(), started=0, in_flight=0, most_in_flight=0, sent=[]
+    )
+
+    async def deliver(
+        to: str, subject: str, text: str, *, idempotency_key: str, headers: dict[str, str]
+    ) -> bool:
+        gate.started += 1
+        gate.in_flight += 1
+        gate.most_in_flight = max(gate.most_in_flight, gate.in_flight)
+        try:
+            await gate.answer.wait()
+            gate.sent.append(idempotency_key)
+            return True
+        finally:
+            gate.in_flight -= 1
+
+    monkeypatch.setattr(email_service, "send", deliver)
+    yield gate
+    gate.answer.set()
+    await job_notifications.wait_for_mail()
+
+
+@pytest.fixture(autouse=True)
+async def _no_mail_left_in_flight():
+    """The reaper hands mail to the background sender; a test drains it itself. Bounded,
+    so a test that failed with a send still gated cannot hang its own teardown."""
+    yield
+    assert await job_notifications.wait_for_mail(timeout=2.0) == 0
+
+
+async def _until(reached, seconds: float = 5.0) -> None:
+    """Let the loop run until `reached()` is true: a bounded wall-clock wait that yields
+    to I/O, never a fixed number of spins."""
+    deadline = time.monotonic() + seconds
+    while not reached():
+        if time.monotonic() > deadline:
+            raise AssertionError("the loop never got there")
+        await asyncio.sleep(0.005)
 
 
 @pytest_asyncio.fixture
@@ -399,6 +451,7 @@ async def test_a_reaped_training_job_mails_its_owner(owner, outbox):
     await job.insert()
 
     await reap_stale_jobs(timeout_seconds=60)
+    await job_notifications.wait_for_mail()  # the pass handed the mail off (#1205)
 
     (message,) = outbox
     assert message["to"] == ADDRESS
@@ -414,6 +467,7 @@ async def test_a_reaped_batch_job_mails_its_owner(owner, outbox):
     await job.set({BatchJob.last_heartbeat: utcnow() - timedelta(hours=2)})
 
     await reap_stale_jobs(timeout_seconds=60)
+    await job_notifications.wait_for_mail()  # the pass handed the mail off (#1205)
 
     (message,) = outbox
     assert message["subject"] == "Your batch prediction of 1,200 records failed"
@@ -448,6 +502,107 @@ async def test_a_refund_that_cannot_be_paid_does_not_cost_the_owner_the_mail(own
 
     with pytest.raises(ConnectionError):
         await reap_stale_jobs(timeout_seconds=60)
+    # The hand-off happened in the `finally` of the claim, so the mail was never at risk.
+    await job_notifications.wait_for_mail()
 
     assert (await TrainingJob.get(job.id)).status == JobStatus.FAILED
     assert [message["key"] for message in outbox] == ["training-model_refund_down-failed"]
+
+
+async def test_a_hand_off_that_fails_does_not_replace_the_refunds_own_failure(
+    owner, outbox, monkeypatch
+):
+    # The hand-off sits in the `finally` of the claim, so a raise from it would replace
+    # the refund's exception. "The hand-off never raises" is made true, not assumed.
+    from app.billing import owed_refunds
+
+    job = TrainingJob(
+        model_id="model_unhanded_refund", user_id=owner, dataset_id="d", target_column="y",
+        status=JobStatus.RUNNING,
+    )
+    job.last_heartbeat = utcnow() - timedelta(hours=2)
+    await job.insert()
+    monkeypatch.setattr(owed_refunds, "settle", AsyncMock(side_effect=ConnectionError("mongo is away")))
+
+    def refusing(doc: dict) -> None:
+        raise RuntimeError("no running loop")
+
+    monkeypatch.setattr(job_reaper, "_mail_training_owner", refusing)
+
+    with pytest.raises(ConnectionError, match="mongo is away"):
+        await reap_stale_jobs(timeout_seconds=60)
+
+    assert (await TrainingJob.get(job.id)).status == JobStatus.FAILED
+    assert outbox == []
+
+
+async def test_a_hand_off_that_fails_is_logged_and_the_pass_goes_on(owner, outbox, monkeypatch, caplog):
+    stale = utcnow() - timedelta(hours=2)
+    for n in range(2):
+        job = TrainingJob(
+            model_id=f"model_unhanded_{n}", user_id=owner, dataset_id="d", target_column="y",
+            status=JobStatus.RUNNING,
+        )
+        job.last_heartbeat = stale
+        await job.insert()
+
+    def refusing(doc: dict) -> None:
+        raise RuntimeError("no running loop")
+
+    monkeypatch.setattr(job_reaper, "_mail_training_owner", refusing)
+
+    with caplog.at_level(logging.WARNING, logger=job_reaper.logger.name):
+        summary = await reap_stale_jobs(timeout_seconds=60)
+
+    assert summary.training == 2  # the first failure did not end the sweep
+    assert caplog.text.count("was not handed off: RuntimeError") == 2
+    assert "no running loop" not in caplog.text  # the class only, as every mail failure is logged
+    jobs = await TrainingJob.find(TrainingJob.user_id == owner).to_list()
+    assert [job.status for job in jobs] == [JobStatus.FAILED] * 2
+    assert outbox == []
+
+
+@pytest.mark.parametrize("kind", ["training", "batch"])
+async def test_a_pass_with_many_stale_jobs_does_not_wait_for_a_slow_provider(
+    owner, slow_provider, kind
+):
+    """#1205: the pass claims every stale job and hands the owner mails to the background
+    sender, so its duration does not grow with the provider's response time. The provider
+    is asked only afterwards, at most MAX_SENDS_AT_ONCE at a time."""
+    stale = utcnow() - timedelta(hours=2)
+    names = [f"{'model' if kind == 'training' else 'batch'}_many_{n}" for n in range(12)]
+    for name in names:
+        if kind == "training":
+            job = TrainingJob(
+                model_id=name, user_id=owner, dataset_id="d", target_column="y",
+                status=JobStatus.RUNNING,
+            )
+            job.last_heartbeat = stale
+            await job.insert()
+        else:
+            await (await _batch_job(name, owner, JobStatus.RUNNING)).set(
+                {BatchJob.last_heartbeat: stale}
+            )
+
+    # The pass finished while the provider had answered nothing: its duration does not
+    # grow with the provider's response time.
+    summary = await asyncio.wait_for(reap_stale_jobs(timeout_seconds=60), timeout=5)
+
+    assert getattr(summary, kind) == 12
+    await _until(lambda: slow_provider.started == job_notifications.MAX_SENDS_AT_ONCE)
+    assert slow_provider.in_flight == job_notifications.MAX_SENDS_AT_ONCE
+    assert slow_provider.sent == []
+
+    slow_provider.answer.set()
+    assert await job_notifications.wait_for_mail() == 0
+    assert len(slow_provider.sent) == 12
+    assert slow_provider.most_in_flight == job_notifications.MAX_SENDS_AT_ONCE
+    # One mail per claimed job, under the key its own task would have used.
+    assert {key.split("-failed")[0] for key in slow_provider.sent} == {
+        f"{kind}-{name}" for name in names
+    }
+    if kind == "training":
+        jobs = await TrainingJob.find(TrainingJob.user_id == owner).to_list()
+    else:
+        jobs = await BatchJob.find(BatchJob.user_id == owner).to_list()
+    assert [job.status for job in jobs] == [JobStatus.FAILED] * 12

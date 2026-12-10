@@ -5,7 +5,14 @@ row in the NextAuth `users` collection. Only the provider is replaced, at
 `email_service.send`, so every assertion is on the message that would have gone out.
 """
 
+import asyncio
+import gc
 import logging
+import time
+import warnings
+from collections.abc import AsyncIterator, Coroutine
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -228,3 +235,235 @@ class TestAFailureToNotify:
         await job_notifications.job_finished(account, "Your training run", job_id="job_1", key="k")
 
         assert outbox == []
+
+
+# --- The background sender (#1205) -------------------------------------------------
+#
+# The stale-job reaper hands each owner's mail to a sender that runs beside the pass, at
+# most MAX_SENDS_AT_ONCE at a time, so a pass never waits on the provider. These tests
+# drive that sender directly; the reaper's use of it is in test_jobs_notify_their_owner.py.
+
+
+@pytest.fixture(autouse=True)
+async def _no_mail_left_in_flight():
+    """A test that hands mail off drains it itself. Bounded, so a test that failed with
+    a send still gated cannot hang its own teardown; and nothing may be left over."""
+    yield
+    assert await job_notifications.wait_for_mail(timeout=2.0) == 0
+
+
+@pytest.fixture
+async def gated_provider(monkeypatch) -> AsyncIterator[SimpleNamespace]:
+    """A configured provider that answers nothing until the test opens `answer`, and
+    counts how many sends were in flight at once. A test that ends without opening
+    it still gets its sends drained."""
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
+    monkeypatch.setenv("EMAIL_FROM", "SheetPredict <jobs@mail.example>")
+    gate = SimpleNamespace(
+        answer=asyncio.Event(), started=0, in_flight=0, most_in_flight=0, sent=[]
+    )
+
+    async def deliver(
+        to: str, subject: str, text: str, *, idempotency_key: str, headers: dict[str, str]
+    ) -> bool:
+        gate.started += 1
+        gate.in_flight += 1
+        gate.most_in_flight = max(gate.most_in_flight, gate.in_flight)
+        try:
+            await gate.answer.wait()
+            gate.sent.append(idempotency_key)
+            return True
+        finally:
+            gate.in_flight -= 1
+
+    monkeypatch.setattr(email_service, "send", deliver)
+    yield gate
+    gate.answer.set()
+    await job_notifications.wait_for_mail()
+
+
+async def _until(reached, seconds: float = 5.0) -> None:
+    """Let the loop run until `reached()` is true: a bounded wall-clock wait that yields
+    to I/O, never a fixed number of spins."""
+    deadline = time.monotonic() + seconds
+    while not reached():
+        if time.monotonic() > deadline:
+            raise AssertionError("the loop never got there")
+        await asyncio.sleep(0.005)
+
+
+def _training_mail(account: str, key: str) -> Coroutine[None, None, None]:
+    return job_notifications.job_finished(account, "Your training run", job_id="j1", key=key)
+
+
+class TestTheBackgroundSender:
+    async def test_a_handed_off_notification_is_sent_without_waiting_for_it(
+        self, account, gated_provider
+    ):
+        job_notifications.send_in_background(_training_mail(account, "k"))
+
+        assert gated_provider.started == 0  # the hand-off itself did nothing
+        await _until(lambda: gated_provider.started == 1)
+        assert gated_provider.sent == []  # and the send is in flight, not awaited
+
+        gated_provider.answer.set()
+        assert await job_notifications.wait_for_mail() == 0
+        assert gated_provider.sent == ["k"]
+
+    async def test_at_most_four_sends_are_in_flight_at_once(self, account, gated_provider):
+        for n in range(12):
+            job_notifications.send_in_background(_training_mail(account, f"k{n}"))
+        await _until(lambda: gated_provider.started == job_notifications.MAX_SENDS_AT_ONCE)
+
+        assert gated_provider.in_flight == 4
+        assert gated_provider.sent == []
+
+        gated_provider.answer.set()
+        assert await job_notifications.wait_for_mail() == 0
+        assert len(gated_provider.sent) == 12
+        assert gated_provider.most_in_flight == 4
+
+    async def test_nothing_is_scheduled_when_mail_is_not_configured(
+        self, account, monkeypatch
+    ):
+        monkeypatch.setenv("RESEND_API_KEY", "")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            job_notifications.send_in_background(_training_mail(account, "k"))
+            await asyncio.sleep(0)
+
+        assert await job_notifications.wait_for_mail(timeout=0) == 0
+        assert not [w for w in caught if "never awaited" in str(w.message)]
+
+    async def test_a_provider_that_raises_in_the_background_logs_its_class_only(
+        self, account, monkeypatch, caplog
+    ):
+        monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
+        monkeypatch.setenv("EMAIL_FROM", "SheetPredict <jobs@mail.example>")
+
+        async def explode(*_args, **_kwargs):
+            raise RuntimeError(f"smtp says no to {ADDRESS}")
+
+        monkeypatch.setattr(email_service, "send", explode)
+        job_notifications.send_in_background(_training_mail(account, "k"))
+
+        with caplog.at_level(logging.WARNING, logger=job_notifications.logger.name):
+            assert await job_notifications.wait_for_mail() == 0
+
+        assert "RuntimeError" in caplog.text
+        assert ADDRESS not in caplog.text
+
+    async def test_state_does_not_leak_from_one_event_loop_to_the_next(self, monkeypatch):
+        # Two loops in one process, as the test suite and a reload both produce. A sender
+        # bound to its first loop would refuse the second one's mail; the count is the
+        # check, since a task's failure in the background is not logged.
+        monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
+        monkeypatch.setenv("EMAIL_FROM", "SheetPredict <jobs@mail.example>")
+        keys: list[str] = []
+
+        async def deliver(to, subject, text, *, idempotency_key, headers) -> bool:
+            keys.append(idempotency_key)
+            return True
+
+        monkeypatch.setattr(email_service, "send", deliver)
+        monkeypatch.setattr(job_notifications, "wants_job_emails", AsyncMock(return_value=True))
+        monkeypatch.setattr(job_notifications, "_address_of", AsyncMock(return_value=ADDRESS))
+
+        async def burst() -> None:
+            for n in range(6):
+                job_notifications.send_in_background(_training_mail("someone", f"k{n}"))
+            await job_notifications.wait_for_mail()
+
+        await burst()
+        await asyncio.to_thread(asyncio.run, burst())
+
+        assert len(keys) == 12
+
+    async def test_a_send_queued_behind_the_cap_that_is_dropped_is_closed(
+        self, account, gated_provider
+    ):
+        # Four wait on the provider behind the closed gate; two more queue behind the
+        # cap. A timed drain drops all six, and a queued one must not be left unawaited.
+        mails = [_training_mail(account, f"k{n}") for n in range(job_notifications.MAX_SENDS_AT_ONCE + 2)]
+        for mail in mails:
+            job_notifications.send_in_background(mail)
+        await _until(lambda: gated_provider.started == job_notifications.MAX_SENDS_AT_ONCE)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            assert await job_notifications.wait_for_mail(timeout=0) == len(mails)
+            gc.collect()
+
+        # A coroutine that was never started keeps its frame until it is closed.
+        assert all(mail.cr_frame is None for mail in mails)
+        assert not [w for w in caught if "never awaited" in str(w.message)]
+
+    async def test_a_send_that_refuses_cancellation_cannot_hold_up_the_drain(
+        self, monkeypatch
+    ):
+        monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
+        monkeypatch.setenv("EMAIL_FROM", "SheetPredict <jobs@mail.example>")
+        release = asyncio.Event()
+        started = 0
+
+        async def stubborn(to, subject, text, *, idempotency_key, headers) -> bool:
+            nonlocal started
+            started += 1
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                await release.wait()  # refuses to go until the test lets it
+            return True
+
+        monkeypatch.setattr(email_service, "send", stubborn)
+        monkeypatch.setattr(job_notifications, "wants_job_emails", AsyncMock(return_value=True))
+        monkeypatch.setattr(job_notifications, "_address_of", AsyncMock(return_value=ADDRESS))
+        job_notifications.send_in_background(_training_mail("someone", "k"))
+        await _until(lambda: started == 1)
+        try:
+            began = time.monotonic()
+            dropped = await asyncio.wait_for(
+                job_notifications.wait_for_mail(timeout=0.01), timeout=3
+            )
+        finally:
+            release.set()
+            await asyncio.sleep(0)
+
+        assert dropped == 1
+        # The grace ran out, the send got its settle time and no more.
+        assert time.monotonic() - began < 2.5
+
+    async def test_a_timed_drain_forgets_the_sender_so_a_closed_loop_can_be_collected(
+        self, account, gated_provider
+    ):
+        job_notifications.send_in_background(_training_mail(account, "k"))
+        await _until(lambda: gated_provider.started == 1)
+
+        assert await job_notifications.wait_for_mail(timeout=0) == 1
+        assert asyncio.get_running_loop() not in job_notifications._senders
+
+    @pytest.mark.parametrize("timeout", [None, 0], ids=["untimed", "timed"])
+    async def test_a_drain_that_finds_nothing_in_flight_forgets_the_sender_too(self, timeout):
+        # A Semaphore that has been waited on keeps its loop alive, so a sender left
+        # registered with nothing left to send pins that loop for the life of the process.
+        job_notifications._sender()
+
+        assert await job_notifications.wait_for_mail(timeout=timeout) == 0
+
+        assert asyncio.get_running_loop() not in job_notifications._senders
+
+    async def test_an_untimed_drain_waits_for_mails_handed_off_while_it_waits(
+        self, account, gated_provider
+    ):
+        job_notifications.send_in_background(_training_mail(account, "k1"))
+        await _until(lambda: gated_provider.started == 1)
+
+        draining = asyncio.create_task(job_notifications.wait_for_mail())
+        await asyncio.sleep(0)  # the drain is now waiting on the first send
+        job_notifications.send_in_background(_training_mail(account, "k2"))
+        await _until(lambda: gated_provider.started == 2)
+
+        assert not draining.done()  # the latecomer is waited for too
+        gated_provider.answer.set()
+        assert await draining == 0
+        assert gated_provider.sent == ["k1", "k2"]

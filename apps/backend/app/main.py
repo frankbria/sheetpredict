@@ -2,7 +2,9 @@
 import asyncio
 import os
 import sys
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from functools import partial
 from dotenv import load_dotenv
 from pathlib import Path
 from typing import Any
@@ -192,6 +194,39 @@ async def _stop_reaper(app: FastAPI) -> None:
             pass
 
 
+async def _regardless(steps: Sequence[Callable[[], Awaitable[object]]]) -> None:
+    """Await each step, whatever an ordinary failure of the ones before did. The first
+    failure is the one raised; each later one is noted on it by its class, so none is
+    lost (an exit stack would drop the earlier ones). A cancellation of the shutdown is
+    not held back: it means stop now, and it ends the steps at once."""
+    failure: BaseException | None = None
+    for step in steps:
+        try:
+            await step()
+        except Exception as exc:  # noqa: BLE001 - no step may skip the ones after it
+            if failure is None:
+                failure = exc
+            else:
+                failure.add_note(f"also failed during shutdown: {type(exc).__name__}")
+    if failure is not None:
+        raise failure
+
+
+async def _stop_job_mail() -> None:
+    """Wait, for a bounded time, for mail the background sender is still sending (#1205),
+    then drop what is left and say how many. Runs before the database closes: a send
+    reads the account's address and preference."""
+    from app.services import job_notifications
+
+    dropped = await job_notifications.wait_for_mail(
+        timeout=job_notifications.MAIL_SHUTDOWN_GRACE_SECONDS
+    )
+    if dropped:
+        logger.warning(
+            "job mail: %d notification(s) still in flight at shutdown were dropped", dropped
+        )
+
+
 async def _close_rate_limit_store(app: FastAPI) -> None:
     store = getattr(app.state, "rate_limit_store", None)
     if store is not None and hasattr(store, "close"):
@@ -220,18 +255,26 @@ async def lifespan(app: FastAPI):
 
     yield
 
-    # Stop the background reaper first.
-    await _stop_reaper(app)
-
-    # Cleanup
-    # Drain any in-flight fire-and-forget API-key usage writes before the Mongo
-    # client closes, so a graceful shutdown doesn't drop pending $inc/$set (#279).
+    # Stop the background reaper, pay the usage writes (#279), then give the mail a
+    # bounded time to go out before the database it reads from closes (#1205) — in that
+    # order, so a stop the container cuts short loses mail the drain has already counted,
+    # never a billing write. Then release what the app holds. Whatever a step's ordinary
+    # failure, the rest run: the first failure is the one raised, the later ones noted on it.
     from app.api.routes.production import flush_usage_tracking
 
-    await flush_usage_tracking()
-    client.close()
-    await cleanup_cache()
-    await _close_rate_limit_store(app)
+    async def close_database() -> None:
+        client.close()
+
+    await _regardless(
+        (
+            partial(_stop_reaper, app),
+            flush_usage_tracking,
+            _stop_job_mail,
+            close_database,
+            cleanup_cache,
+            partial(_close_rate_limit_store, app),
+        )
+    )
 
 
 # ✅ Create the app only once
