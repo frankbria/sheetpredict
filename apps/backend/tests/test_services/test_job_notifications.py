@@ -492,10 +492,11 @@ def test_the_reaper_is_the_only_caller_of_the_background_sender():
     made there on purpose — not by a new service finding the function. Read from the
     syntax tree, so an alias does not slip past it."""
     app = Path(email_service.__file__).resolve().parents[1]
+    the_sender_itself = Path("services") / "job_notifications.py"
     callers = [
         str(path.relative_to(app))
         for path in sorted(app.rglob("*.py"))
-        if path.name != "job_notifications.py" and _hands_mail_off(ast.parse(path.read_text()))
+        if path.relative_to(app) != the_sender_itself and _hands_mail_off(ast.parse(path.read_text()))
     ]
 
     assert callers == ["services/job_reaper.py"]
