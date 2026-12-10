@@ -3,6 +3,8 @@
 Every place a job reaches COMPLETED or FAILED calls in here: `job_finished` for a training
 run, `batch_job_finished` for a batch job, from the job's own task and from the stale-job
 reaper. Neither function raises, so a notification cannot change the outcome it reports.
+The reaper hands its mails to the background sender at the bottom of this module (#1205)
+instead of awaiting them; the task and the batch run still send inline.
 
 A message carries the job's label and id, the stored user-safe failure reason
 (`app/utils/job_failures.py`), the app's address and how to stop the mails, including a
@@ -11,7 +13,9 @@ dataset contents, no storage locations, and no token but the one that link needs
 can only turn this account's job mail off (`job_mail_unsubscribe`).
 """
 
+import asyncio
 import logging
+import weakref
 from collections.abc import Coroutine
 
 from bson import ObjectId
@@ -29,6 +33,11 @@ UNSUBSCRIBE_PATH = "/users/unsubscribe/job-emails"
 _REPORTED = (JobStatus.COMPLETED, JobStatus.FAILED)
 _NO_REASON = "No reason was recorded."
 MAX_LABEL_LENGTH = 120
+#: Sends in flight at once per worker process (#1205). Two gunicorn workers, so up to
+#: twice this many reach the provider from one deployment.
+MAX_SENDS_AT_ONCE = 4
+#: How long shutdown waits for mail still being sent before it drops the rest (#1205).
+MAIL_SHUTDOWN_GRACE_SECONDS = 5.0
 
 
 async def wants_job_emails(user_id: str) -> bool:
@@ -185,3 +194,79 @@ async def batch_job_finished(job_id: str) -> None:
 def training_failure_key(model_id: str) -> str:
     """One key for a training run's failure, shared by the task and the reaper."""
     return f"training-{model_id}-failed"
+
+
+# --- The background sender (#1205) -------------------------------------------------
+#
+# The stale-job reaper hands each owner's mail here instead of awaiting it inside its
+# claim loop: a pass over many stale jobs then never waits on the provider. The training
+# task and the batch run still send inline.
+
+
+class _Sender:
+    """One event loop's share of the sender: its in-flight tasks and its cap."""
+
+    def __init__(self) -> None:
+        self.tasks: set[asyncio.Task[None]] = set()
+        self.slots = asyncio.Semaphore(MAX_SENDS_AT_ONCE)
+
+
+# Per event loop, not one per process: a Semaphore binds to the first loop that waits on
+# it, and the test suite runs many loops in one process (the pattern of
+# batch_prediction._batch_semaphore).
+_senders: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Sender]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _sender() -> _Sender:
+    """The sender for the CURRENT event loop."""
+    loop = asyncio.get_running_loop()
+    sender = _senders.get(loop)
+    if sender is None:
+        sender = _Sender()
+        _senders[loop] = sender
+    return sender
+
+
+async def _send_in_turn(sender: _Sender, notification: Coroutine[None, None, None]) -> None:
+    async with sender.slots:
+        await _quietly(notification)
+
+
+def send_in_background(notification: Coroutine[None, None, None]) -> None:
+    """Hand one notification to the background sender and return at once (#1205).
+
+    Synchronous on purpose: a caller that has just written a job's terminal state hands
+    the mail off before its next await, so a cancellation cannot lose it. Without mail
+    configured nothing is scheduled and the coroutine is closed.
+    """
+    if not email_service.is_configured():
+        notification.close()
+        return
+    sender = _sender()
+    task = asyncio.create_task(_send_in_turn(sender, notification))
+    sender.tasks.add(task)
+    task.add_done_callback(sender.tasks.discard)
+
+
+async def wait_for_mail(timeout: float | None = None) -> int:
+    """Wait for every notification handed off on this loop. Without a timeout, wait for
+    all of them and return 0; with one, cancel what is still pending when it runs out
+    (queued behind the cap or mid-request) and return how many were dropped."""
+    sender = _senders.get(asyncio.get_running_loop())
+    if sender is None or not sender.tasks:
+        return 0
+    if timeout is None:
+        while sender.tasks:
+            await asyncio.gather(*list(sender.tasks), return_exceptions=True)
+        return 0
+    _, pending = await asyncio.wait(set(sender.tasks), timeout=timeout)
+    return await _cancel(pending)
+
+
+async def _cancel(tasks: set[asyncio.Task[None]]) -> int:
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    return len(tasks)
