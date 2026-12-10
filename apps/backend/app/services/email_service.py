@@ -80,7 +80,9 @@ def _is_retryable(response: httpx.Response) -> bool:
     return response.status_code == httpx.codes.CONFLICT and _refusal_name(response) in _RETRYABLE_409
 
 
-def _payload(to: str, subject: str, text: str, headers: Mapping[str, str]) -> dict[str, object]:
+def _payload(
+    to: str, subject: str, text: str, headers: Mapping[str, str] | None
+) -> dict[str, object]:
     message: dict[str, object] = {
         "from": _setting("EMAIL_FROM"),
         "to": [to],
@@ -93,7 +95,7 @@ def _payload(to: str, subject: str, text: str, headers: Mapping[str, str]) -> di
 
 
 async def _attempt(
-    to: str, subject: str, text: str, *, idempotency_key: str, headers: Mapping[str, str]
+    to: str, subject: str, text: str, *, idempotency_key: str, headers: Mapping[str, str] | None
 ) -> httpx.Response:
     """One POST to Resend. The payload is built from the call's arguments each time, so
     every attempt under a key carries the same bytes."""
@@ -118,7 +120,7 @@ class _Retryable(Exception):
 
 
 async def _ask(
-    to: str, subject: str, text: str, *, idempotency_key: str, headers: Mapping[str, str]
+    to: str, subject: str, text: str, *, idempotency_key: str, headers: Mapping[str, str] | None
 ) -> bool:
     """One attempt. True when the provider took the message, or had already taken one
     under this key; raises `_Retryable` when another attempt is allowed. Any other
@@ -144,6 +146,25 @@ def _wait_before_retrying(waits: Iterator[float], attempt: int) -> float | None:
     return None if attempt == MAX_ATTEMPTS else next(waits, None)
 
 
+async def _send_with_retries(
+    to: str, subject: str, text: str, *, idempotency_key: str, headers: Mapping[str, str] | None
+) -> bool:
+    """The attempts and their waits. Any refusal that is not worth another attempt
+    propagates, as the exception the caller logs."""
+    waits = iter(RETRY_DELAYS_SECONDS)
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            return await _ask(to, subject, text, idempotency_key=idempotency_key, headers=headers)
+        except _Retryable as retry:
+            wait = _wait_before_retrying(waits, attempt)
+            if wait is None:
+                failure = retry.log_name  # the last attempt's, logged once below
+                break
+            await _sleep(wait)
+    logger.warning("Email not sent: %s", failure)
+    return False
+
+
 async def send(
     to: str,
     subject: str,
@@ -167,22 +188,12 @@ async def send(
     """
     if not is_configured():
         return False
-    waits = iter(RETRY_DELAYS_SECONDS)
     try:
-        for attempt in range(1, MAX_ATTEMPTS + 1):
-            try:
-                return await _ask(
-                    to, subject, text, idempotency_key=idempotency_key, headers=headers or {}
-                )
-            except _Retryable as retry:
-                wait = _wait_before_retrying(waits, attempt)
-                if wait is None:
-                    logger.warning("Email not sent: %s", retry.log_name)
-                    return False
-                await _sleep(wait)
+        return await _send_with_retries(
+            to, subject, text, idempotency_key=idempotency_key, headers=headers
+        )
     except Exception as exc:  # noqa: BLE001 - a failed notification must never raise
         # The class only: the message of an HTTP error quotes the response, which can
         # quote the recipient, and WARNING lines are kept.
         logger.warning("Email not sent: %s", type(exc).__name__)
         return False
-    return False
