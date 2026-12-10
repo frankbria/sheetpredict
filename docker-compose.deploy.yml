@@ -38,7 +38,8 @@ services:
     restart: unless-stopped
     # SIGTERM to SIGKILL. A worker drains in-flight requests first, then its lifespan
     # waits up to 6 s for job mail (#1205); Compose's default 10 s does not cover a
-    # request drain plus that wait. 30 s is gunicorn's own graceful timeout.
+    # request drain plus that wait. 30 s is gunicorn's own graceful timeout; the budget
+    # is shared with the request drain, which runs first.
     stop_grace_period: 30s
     ports:
       - "127.0.0.1:8010:8000"  # loopback only — reached via nginx upstream (#258)

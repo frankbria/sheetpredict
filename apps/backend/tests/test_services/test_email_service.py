@@ -411,6 +411,26 @@ class TestARetry:
         assert "customer.example" not in caplog.text
         assert "forged" not in caplog.text
 
+    @pytest.mark.parametrize(
+        ("status", "requests", "logged"),
+        [(503, 3, "Email not sent: HTTPStatusError (503)"), (429, 1, "Email not sent: HTTPStatusError")],
+        ids=["server-error", "rate-limited"],
+    )
+    async def test_a_name_that_is_not_a_word_names_nothing_and_breaks_nothing(
+        self, configured, monkeypatch, caplog, no_wait_between_attempts, status, requests, logged
+    ):
+        # A body like {"name": ["unavailable"]}: not a word, so it names nothing. A 5xx is
+        # worth asking again on its status alone; a 429 only by name, so this one is final.
+        seen = _resend(monkeypatch, _then(httpx.Response(status, json={"name": ["unavailable"]})))
+
+        with caplog.at_level(logging.WARNING, logger=email_service.logger.name):
+            sent = await email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
+
+        assert sent is False
+        assert len(seen) == requests
+        assert logged in caplog.text
+        assert "TypeError" not in caplog.text
+
 
 def _trickling_provider(seconds: float) -> ThreadingHTTPServer:
     """A local provider that answers with the status line at once, then one byte every

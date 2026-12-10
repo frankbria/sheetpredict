@@ -24,6 +24,7 @@ _KEY_ALREADY_USED = "invalid_idempotent_request"
 #: Attempts for a send the provider did not take, and the waits between them (#1205).
 MAX_ATTEMPTS = 3
 RETRY_DELAYS_SECONDS = (1.0, 2.0)
+assert len(RETRY_DELAYS_SECONDS) == MAX_ATTEMPTS - 1 >= 1, "one wait between each pair of attempts"
 # https://resend.com/docs/api-reference/errors: one status carries several meanings, so
 # the body's name decides. The per-second limit is worth asking again; the quota
 # refusals that share its status are not.
@@ -59,12 +60,14 @@ def _client() -> httpx.AsyncClient:
 
 
 def _refusal_name(response: httpx.Response) -> str | None:
-    """The `name` of a JSON error body as Resend documents it; None without one."""
+    """The `name` of a JSON error body as Resend documents it; None without one — or with
+    one that is not a word, which names nothing and must not break the asking."""
     try:
         body = response.json()
     except ValueError:
         return None
-    return body.get("name") if isinstance(body, dict) else None
+    name = body.get("name") if isinstance(body, dict) else None
+    return name if isinstance(name, str) else None
 
 
 def _key_was_already_used(response: httpx.Response) -> bool:
