@@ -46,6 +46,28 @@ _KEY_REUSED = {
     "name": "invalid_idempotent_request",
     "message": "Same idempotency key used with a different request payload.",
 }
+# Resend's documented answer to a key whose first request is still in flight
+# (https://resend.com/docs/api-reference/errors): safe to ask again under the same key.
+_KEY_IN_FLIGHT = {"statusCode": 409, "name": "concurrent_idempotent_requests"}
+_RATE_LIMITED = {"statusCode": 429, "name": "rate_limit_exceeded"}
+
+
+class _Sleeps:
+    """What `send` waited between attempts, in order (#1205)."""
+
+    def __init__(self) -> None:
+        self.waits: list[float] = []
+
+    async def __call__(self, seconds: float) -> None:
+        self.waits.append(seconds)
+
+
+@pytest.fixture(autouse=True)
+def no_wait_between_attempts(monkeypatch) -> _Sleeps:
+    """A retried send waits between attempts; the suite records the waits instead."""
+    sleeps = _Sleeps()
+    monkeypatch.setattr(email_service, "_sleep", sleeps, raising=False)
+    return sleeps
 
 
 class TestConfiguration:
@@ -146,13 +168,11 @@ class TestSend:
     @pytest.mark.parametrize(
         "refusal",
         [
-            # The first request is still in flight: whether it delivers is not known here.
-            httpx.Response(409, json={"statusCode": 409, "name": "concurrent_idempotent_requests"}),
             httpx.Response(422, json={"statusCode": 422, "name": "invalid_idempotent_request"}),
             httpx.Response(409, text="<html>conflict</html>"),
             httpx.Response(409, json=["invalid_idempotent_request"]),
         ],
-        ids=["first-still-in-flight", "another-status", "not-json", "not-an-object"],
+        ids=["another-status", "not-json", "not-an-object"],
     )
     async def test_any_other_refusal_is_still_a_mail_that_was_not_sent(
         self, configured, monkeypatch, caplog, refusal
@@ -183,3 +203,125 @@ class TestSend:
 
         assert "a@b.example" not in caplog.text
         assert "re_test_key" not in caplog.text
+
+
+def _then(*outcomes):
+    """A provider that answers with each outcome in turn and keeps the last one. An
+    outcome is a response, a handler, or an Exception raised as a transport error."""
+    remaining = list(outcomes)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        outcome = remaining.pop(0) if len(remaining) > 1 else remaining[0]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome(request) if callable(outcome) else outcome
+
+    return answer
+
+
+class TestARetry:
+    """#1205: a send the provider did not take is asked again, under the same key."""
+
+    async def test_a_transport_error_is_retried_under_the_same_key(
+        self, configured, monkeypatch, no_wait_between_attempts
+    ):
+        calls = 0
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise httpx.ConnectError("no route", request=request)
+            return _accepted(request)
+
+        seen = _resend(monkeypatch, answer)
+
+        sent = await email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
+
+        assert sent is True
+        assert [request.headers["idempotency-key"] for request in seen] == ["k", "k"]
+        assert no_wait_between_attempts.waits == [email_service.RETRY_DELAYS_SECONDS[0]]
+
+    @pytest.mark.parametrize(
+        "busy",
+        [
+            httpx.Response(500, text="boom"),
+            httpx.Response(429, json={**_RATE_LIMITED, "message": "Too many requests"}),
+            httpx.Response(
+                409, json={**_KEY_IN_FLIGHT, "message": "A request with this key is in flight"}
+            ),
+        ],
+        ids=["server-error", "rate-limited", "key-in-flight"],
+    )
+    async def test_a_busy_provider_is_asked_again(
+        self, configured, monkeypatch, no_wait_between_attempts, busy
+    ):
+        seen = _resend(monkeypatch, _then(busy, _accepted))
+
+        sent = await email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
+
+        assert sent is True
+        assert len(seen) == 2
+        assert no_wait_between_attempts.waits == [email_service.RETRY_DELAYS_SECONDS[0]]
+
+    async def test_a_key_still_in_flight_ends_as_the_duplicate_it_became(
+        self, configured, monkeypatch, caplog
+    ):
+        # The comment on #1205: asked again, the key has either delivered (the original
+        # answer) or is refused as a reuse; both mean the owner was mailed.
+        _resend(monkeypatch, _then(httpx.Response(409, json=_KEY_IN_FLIGHT), httpx.Response(409, json=_KEY_REUSED)))
+
+        with caplog.at_level(logging.INFO, logger=email_service.logger.name):
+            sent = await email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
+
+        assert sent is True
+        assert [r.levelname for r in caplog.records if r.name == email_service.logger.name] == ["INFO"]
+        assert "not sent" not in caplog.text
+
+    async def test_three_attempts_are_the_limit(
+        self, configured, monkeypatch, caplog, no_wait_between_attempts
+    ):
+        def unreachable(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("no route", request=request)
+
+        seen = _resend(monkeypatch, unreachable)
+
+        with caplog.at_level(logging.WARNING, logger=email_service.logger.name):
+            sent = await email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
+
+        assert sent is False
+        assert len(seen) == email_service.MAX_ATTEMPTS == 3
+        assert no_wait_between_attempts.waits == list(email_service.RETRY_DELAYS_SECONDS) == [1, 2]
+        assert caplog.text.count("Email not sent: ConnectError") == 1
+
+    @pytest.mark.parametrize(
+        "refusal",
+        [
+            httpx.Response(422, json={"statusCode": 422, "name": "validation_error"}),
+            httpx.Response(401, json={"statusCode": 401, "name": "missing_api_key"}),
+            httpx.Response(403, json={"statusCode": 403, "name": "suspended_api_key"}),
+            httpx.Response(404, json={"statusCode": 404, "name": "not_found"}),
+            httpx.Response(400, json={"statusCode": 400, "name": "invalid_idempotency_key"}),
+            httpx.Response(429, json={"statusCode": 429, "name": "daily_quota_exceeded"}),
+            httpx.Response(429, json={"statusCode": 429, "name": "monthly_quota_exceeded"}),
+            httpx.Response(409, json={"statusCode": 409, "name": "something_else"}),
+            httpx.Response(429, text="<html>busy</html>"),
+            httpx.Response(409, text="<html>busy</html>"),
+        ],
+        ids=[
+            "validation", "no-key", "suspended", "not-found", "bad-key",
+            "daily-quota", "monthly-quota", "unknown-409", "429-not-json", "409-not-json",
+        ],
+    )
+    async def test_anything_else_is_not_retried(
+        self, configured, monkeypatch, caplog, no_wait_between_attempts, refusal
+    ):
+        seen = _resend(monkeypatch, _then(refusal))
+
+        with caplog.at_level(logging.WARNING, logger=email_service.logger.name):
+            sent = await email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
+
+        assert sent is False
+        assert len(seen) == 1
+        assert no_wait_between_attempts.waits == []
+        assert "Email not sent: HTTPStatusError" in caplog.text

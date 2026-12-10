@@ -8,9 +8,10 @@ from needing a provider. Both are read on every call (blank means unset, as comp
 `send` never raises: a notification is never worth failing the work it reports on.
 """
 
+import asyncio
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 
 import httpx
 
@@ -20,6 +21,18 @@ RESEND_EMAILS_URL = "https://api.resend.com/emails"
 _SETTINGS = ("RESEND_API_KEY", "EMAIL_FROM")
 # https://resend.com/docs/dashboard/emails/idempotency-keys
 _KEY_ALREADY_USED = "invalid_idempotent_request"
+#: Attempts for a send the provider did not take, and the waits between them (#1205).
+MAX_ATTEMPTS = 3
+RETRY_DELAYS_SECONDS = (1.0, 2.0)
+# https://resend.com/docs/api-reference/errors: one status carries several meanings, so
+# the body's name decides. The per-second limit is worth asking again; the quota
+# refusals that share its status are not.
+_RETRYABLE_429 = frozenset({"rate_limit_exceeded"})
+# A key whose first request is still in flight: asked again, it is either the original
+# answer or the duplicate refusal, both of which mean the owner was mailed.
+_RETRYABLE_409 = frozenset({"concurrent_idempotent_requests"})
+# The seam the suite replaces so no test waits between attempts.
+_sleep = asyncio.sleep
 
 
 def _setting(name: str) -> str:
@@ -42,15 +55,29 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=10.0)
 
 
+def _refusal_name(response: httpx.Response) -> str | None:
+    """The `name` of a JSON error body as Resend documents it; None without one."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body.get("name") if isinstance(body, dict) else None
+
+
 def _key_was_already_used(response: httpx.Response) -> bool:
     """Resend's refusal of a key that an earlier request, worded differently, used."""
-    if response.status_code != httpx.codes.CONFLICT:
-        return False
-    try:
-        refusal = response.json()
-    except ValueError:
-        return False
-    return isinstance(refusal, dict) and refusal.get("name") == _KEY_ALREADY_USED
+    return response.status_code == httpx.codes.CONFLICT and _refusal_name(response) == _KEY_ALREADY_USED
+
+
+def _is_retryable(response: httpx.Response) -> bool:
+    """The answers worth asking again under the same key: a server error, the per-second
+    rate limit, and a key whose first request is still in flight. The quota refusals
+    share 429 and are final, as is a body this service does not know."""
+    if response.status_code >= 500:
+        return True
+    if response.status_code == httpx.codes.TOO_MANY_REQUESTS:
+        return _refusal_name(response) in _RETRYABLE_429
+    return response.status_code == httpx.codes.CONFLICT and _refusal_name(response) in _RETRYABLE_409
 
 
 def _payload(to: str, subject: str, text: str, headers: Mapping[str, str]) -> dict[str, object]:
@@ -63,6 +90,58 @@ def _payload(to: str, subject: str, text: str, headers: Mapping[str, str]) -> di
     if headers:
         message["headers"] = dict(headers)
     return message
+
+
+async def _attempt(
+    to: str, subject: str, text: str, *, idempotency_key: str, headers: Mapping[str, str]
+) -> httpx.Response:
+    """One POST to Resend. The payload is built from the call's arguments each time, so
+    every attempt under a key carries the same bytes."""
+    async with _client() as client:
+        return await client.post(
+            RESEND_EMAILS_URL,
+            headers={
+                "Authorization": f"Bearer {_setting('RESEND_API_KEY')}",
+                "Idempotency-Key": idempotency_key,
+            },
+            json=_payload(to, subject, text, headers),
+        )
+
+
+class _Retryable(Exception):
+    """An answer worth another attempt; `log_name` is what the failure is logged as
+    once the attempts run out."""
+
+    def __init__(self, log_name: str) -> None:
+        super().__init__(log_name)
+        self.log_name = log_name
+
+
+async def _ask(
+    to: str, subject: str, text: str, *, idempotency_key: str, headers: Mapping[str, str]
+) -> bool:
+    """One attempt. True when the provider took the message, or had already taken one
+    under this key; raises `_Retryable` when another attempt is allowed. Any other
+    refusal propagates as the exception the caller logs."""
+    try:
+        response = await _attempt(
+            to, subject, text, idempotency_key=idempotency_key, headers=headers
+        )
+    except httpx.TransportError as exc:
+        # Nothing reached the provider, so the same key is safe to use again.
+        raise _Retryable(type(exc).__name__) from exc
+    if _key_was_already_used(response):
+        logger.info("Email not repeated: its idempotency key was already used")
+        return True
+    if _is_retryable(response):
+        raise _Retryable("HTTPStatusError")  # what raise_for_status would have raised
+    response.raise_for_status()
+    return True
+
+
+def _wait_before_retrying(waits: Iterator[float], attempt: int) -> float | None:
+    """How long to wait before the next attempt, or None when there is no next attempt."""
+    return None if attempt == MAX_ATTEMPTS else next(waits, None)
 
 
 async def send(
@@ -80,26 +159,30 @@ async def send(
     refused if its content differs), so two paths that both see a job end (its own task
     and the stale-job reaper) mail once. The refusal is that design working, not a lost
     mail, and is logged as such (#1204).
+
+    A send the provider did not take is asked again, under the same key, up to
+    MAX_ATTEMPTS times (#1205): for a transport error, a 5xx, a 429 `rate_limit_exceeded`
+    and a 409 `concurrent_idempotent_requests`. That is safe for the same reason the
+    duplicate above is; it covers an outage of a few seconds and nothing longer (ADR-004).
     """
     if not is_configured():
         return False
+    waits = iter(RETRY_DELAYS_SECONDS)
     try:
-        async with _client() as client:
-            response = await client.post(
-                RESEND_EMAILS_URL,
-                headers={
-                    "Authorization": f"Bearer {_setting('RESEND_API_KEY')}",
-                    "Idempotency-Key": idempotency_key,
-                },
-                json=_payload(to, subject, text, headers or {}),
-            )
-            if _key_was_already_used(response):
-                logger.info("Email not repeated: its idempotency key was already used")
-                return True
-            response.raise_for_status()
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                return await _ask(
+                    to, subject, text, idempotency_key=idempotency_key, headers=headers or {}
+                )
+            except _Retryable as retry:
+                wait = _wait_before_retrying(waits, attempt)
+                if wait is None:
+                    logger.warning("Email not sent: %s", retry.log_name)
+                    return False
+                await _sleep(wait)
     except Exception as exc:  # noqa: BLE001 - a failed notification must never raise
         # The class only: the message of an HTTP error quotes the response, which can
         # quote the recipient, and WARNING lines are kept.
         logger.warning("Email not sent: %s", type(exc).__name__)
         return False
-    return True
+    return False
