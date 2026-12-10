@@ -285,7 +285,10 @@ async def test_a_cancellation_ends_the_shutdown_at_once(releasing, monkeypatch):
 async def test_shutdown_stops_the_reaper_before_any_other_step(releasing, monkeypatch):
     # The reaper is the one thing that hands mail off. Stopped first, nothing is handed
     # off after the drain, so nothing is left for the database close to cut off.
+    real_stop = main._stop_reaper
+
     async def stopped(app) -> None:
+        await real_stop(app)  # the periodic task is cancelled here, as in a real shutdown
         releasing.steps.append("reaper stopped")
 
     monkeypatch.setattr(main, "_stop_reaper", stopped)
