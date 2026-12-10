@@ -263,6 +263,24 @@ async def test_no_failure_is_lost_when_a_release_fails_too(releasing):
     assert raised.value.__notes__ == ["also failed during shutdown: RuntimeError"]
 
 
+@pytest.mark.asyncio
+async def test_a_cancellation_ends_the_shutdown_at_once(releasing, monkeypatch):
+    # A cancellation is the caller saying stop now: the steps after it do not run, and it
+    # is not swallowed. (uvicorn never cancels a lifespan shutdown — a second signal exits
+    # the process — so this is here to state the rule, not to describe a deploy.)
+    async def cancelled_drain() -> None:
+        asyncio.current_task().cancel()
+        await asyncio.sleep(0)  # the cancellation lands here
+
+    monkeypatch.setattr(main, "_stop_job_mail", cancelled_drain)
+
+    with pytest.raises(asyncio.CancelledError):
+        async with main.lifespan(SimpleNamespace(state=SimpleNamespace())):
+            pass
+
+    assert releasing.steps == []  # nothing after the drain ran
+
+
 def test_the_container_gives_the_shutdown_enough_time():
     """On SIGTERM a worker first drains in-flight requests, then the lifespan waits up to
     MAIL_SHUTDOWN_GRACE_SECONDS + CANCEL_SETTLE_SECONDS for job mail (#1205). Compose's

@@ -345,10 +345,11 @@ class TestARetry:
         )
         monkeypatch.setattr(email_service, "HTTP_TIMEOUT_SECONDS", 0.2)
         began = time.monotonic()
-
-        sent = await email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
-
-        server.shutdown()
+        try:
+            sent = await email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
+        finally:
+            server.shutdown()
+            server.server_close()  # shutdown() stops the loop; the listening socket is this one's to close
         assert sent is False
         # three cut-off attempts, about 0.6 s; one full trickle is 1.5 s, three of them 4.5 s
         assert time.monotonic() - began < 2.5
