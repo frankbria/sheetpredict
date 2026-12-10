@@ -3,6 +3,8 @@ import asyncio
 import os
 import sys
 from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable, Sequence
+from functools import partial
 from dotenv import load_dotenv
 from pathlib import Path
 from typing import Any
@@ -192,6 +194,23 @@ async def _stop_reaper(app: FastAPI) -> None:
             pass
 
 
+async def _regardless(steps: Sequence[Callable[[], Awaitable[object]]]) -> None:
+    """Await each step, whatever the ones before did. The first failure is the one raised;
+    each later one is noted on it by its class, so none is lost (an exit stack would
+    drop the earlier ones)."""
+    failure: BaseException | None = None
+    for step in steps:
+        try:
+            await step()
+        except Exception as exc:  # noqa: BLE001 - no step may skip the ones after it
+            if failure is None:
+                failure = exc
+            else:
+                failure.add_note(f"also failed during shutdown: {type(exc).__name__}")
+    if failure is not None:
+        raise failure
+
+
 async def _stop_job_mail() -> None:
     """Wait, for a bounded time, for mail the background sender is still sending (#1205),
     then drop what is left and say how many. Runs before the database closes: a send
@@ -238,19 +257,23 @@ async def lifespan(app: FastAPI):
     # Stop the background reaper, pay the usage writes (#279), then give the mail a
     # bounded time to go out before the database it reads from closes (#1205) — in that
     # order, so a stop the container cuts short loses mail the drain has already counted,
-    # never a billing write.
-    await _stop_reaper(app)
+    # never a billing write. Then release what the app holds. Whatever a step does, the
+    # rest run: the first failure is the one raised, the later ones noted on it.
     from app.api.routes.production import flush_usage_tracking
 
-    try:
-        await flush_usage_tracking()
-    finally:
-        # The mail gets its counted, bounded drop and the app's connections are released
-        # whatever the flush did; the flush's own failure propagates last.
-        await _stop_job_mail()
+    async def close_database() -> None:
         client.close()
-        await cleanup_cache()
-        await _close_rate_limit_store(app)
+
+    await _regardless(
+        (
+            partial(_stop_reaper, app),
+            flush_usage_tracking,
+            _stop_job_mail,
+            close_database,
+            cleanup_cache,
+            partial(_close_rate_limit_store, app),
+        )
+    )
 
 
 # ✅ Create the app only once

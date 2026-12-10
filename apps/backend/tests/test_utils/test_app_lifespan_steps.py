@@ -214,6 +214,55 @@ async def test_a_failed_usage_flush_still_drains_the_mail_and_releases_the_rest(
     assert steps == ["usage flush failed", "mail drained", "database closed", "cache closed"]
 
 
+@pytest.fixture
+def releasing(monkeypatch) -> SimpleNamespace:
+    """The lifespan's seams, recording the order its shutdown steps run in."""
+    steps: list[str] = []
+    client = SimpleNamespace(close=MagicMock(side_effect=lambda: steps.append("database closed")))
+    store = SimpleNamespace(close=AsyncMock(side_effect=lambda: steps.append("rate-limit store closed")))
+    flush, cleanup = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(main, "_connect_database", AsyncMock(return_value=client))
+    monkeypatch.setattr(main, "initialize_openai_client", lambda: None)
+    monkeypatch.setattr(main, "init_cache", AsyncMock())
+    monkeypatch.setattr(main, "build_rate_limit_store", lambda url: store)
+    monkeypatch.setattr(main, "_reap_stale_jobs_once", AsyncMock())
+    monkeypatch.setattr(main, "cleanup_cache", cleanup)
+    monkeypatch.setattr(production, "flush_usage_tracking", flush)
+
+    async def spy(timeout=None) -> int:
+        steps.append("mail drained")
+        return 0
+
+    monkeypatch.setattr(job_notifications, "wait_for_mail", spy)
+    return SimpleNamespace(steps=steps, flush=flush, cleanup=cleanup)
+
+
+@pytest.mark.asyncio
+async def test_a_release_that_fails_does_not_stop_the_ones_after_it(releasing):
+    releasing.cleanup.side_effect = RuntimeError("redis is away")
+
+    with pytest.raises(RuntimeError, match="redis is away"):
+        async with main.lifespan(SimpleNamespace(state=SimpleNamespace())):
+            pass
+
+    # The drain and the database's close ran before it; the rate-limit store's after it.
+    assert releasing.steps == ["mail drained", "database closed", "rate-limit store closed"]
+
+
+@pytest.mark.asyncio
+async def test_no_failure_is_lost_when_a_release_fails_too(releasing):
+    releasing.flush.side_effect = RuntimeError("boom")
+    releasing.cleanup.side_effect = RuntimeError("redis is away")
+
+    with pytest.raises(RuntimeError, match="boom") as raised:
+        async with main.lifespan(SimpleNamespace(state=SimpleNamespace())):
+            pass
+
+    # Every release ran; the flush's failure is the one raised, with the later one noted.
+    assert releasing.steps == ["mail drained", "database closed", "rate-limit store closed"]
+    assert raised.value.__notes__ == ["also failed during shutdown: RuntimeError"]
+
+
 def test_the_container_gives_the_shutdown_enough_time():
     """On SIGTERM a worker first drains in-flight requests, then the lifespan waits up to
     MAIL_SHUTDOWN_GRACE_SECONDS + CANCEL_SETTLE_SECONDS for job mail (#1205). Compose's
