@@ -336,6 +336,7 @@ class TestARetry:
         # the deadline bounds the whole attempt, which is what makes ADR-004's
         # "3 × 10 s" per mail true.
         server = _trickling_provider(seconds=1.5)
+        assert email_service.HTTP_TIMEOUT_SECONDS == 10.0  # the deadline the ADR names
         monkeypatch.setattr(
             email_service, "RESEND_EMAILS_URL", f"http://127.0.0.1:{server.server_port}/emails"
         )

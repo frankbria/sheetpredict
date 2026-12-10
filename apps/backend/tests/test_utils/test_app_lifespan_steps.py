@@ -224,4 +224,5 @@ def test_the_container_gives_the_shutdown_enough_time():
 
     seconds = float(str(grace).rstrip("s"))
     needed = job_notifications.MAIL_SHUTDOWN_GRACE_SECONDS + job_notifications.CANCEL_SETTLE_SECONDS
+    assert needed == 6.0  # the 5 s grace and 1 s settle this file's and the ADR's arithmetic name
     assert seconds >= 30, (grace, needed)
