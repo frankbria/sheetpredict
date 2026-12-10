@@ -80,7 +80,7 @@ def _is_retryable(response: httpx.Response) -> bool:
     """The answers worth asking again under the same key: a server error, the per-second
     rate limit, and a key whose first request is still in flight. The quota refusals
     share 429 and are final, as is a body this service does not know."""
-    if response.status_code >= 500:
+    if response.status_code // 100 == 5:  # 5xx, and nothing a misconfigured proxy invents above
         return True
     if response.status_code == httpx.codes.TOO_MANY_REQUESTS:
         return _refusal_name(response) in _RETRYABLE_429
@@ -88,12 +88,11 @@ def _is_retryable(response: httpx.Response) -> bool:
 
 
 def _retryable_name(response: httpx.Response) -> str:
-    """What the failure is logged as once the attempts run out: the status, and which of
-    this module's own names for an answer it was. The body's text never reaches a log
-    (the module's rule), so a name this module does not know is left out."""
-    name = _refusal_name(response)
-    known = name if name in _RETRYABLE_429 | _RETRYABLE_409 else None
-    logged = f"HTTPStatusError ({response.status_code} {known})" if known else f"HTTPStatusError ({response.status_code})"
+    """What the failure is logged as once the attempts run out: the status, and not one
+    word of the body's (the module's rule) — and for an in-flight key, why the mail may
+    still go out. The rule itself says which: a retried 429 is the rate limit, and a
+    retried 409 is the key still in flight."""
+    logged = f"HTTPStatusError ({response.status_code})"
     if response.status_code == httpx.codes.CONFLICT:
         logged += ": a request under this key was still in flight"
     return logged

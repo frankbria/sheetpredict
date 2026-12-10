@@ -311,10 +311,12 @@ class TestARetry:
             httpx.Response(409, json={"statusCode": 409, "name": "something_else"}),
             httpx.Response(429, text="<html>busy</html>"),
             httpx.Response(409, text="<html>busy</html>"),
+            httpx.Response(600, text="a proxy's own misconfiguration"),
         ],
         ids=[
             "validation", "no-key", "suspended", "not-found", "bad-key",
             "daily-quota", "monthly-quota", "unknown-409", "429-not-json", "409-not-json",
+            "above-5xx",
         ],
     )
     async def test_anything_else_is_not_retried(
@@ -373,8 +375,8 @@ class TestARetry:
 
         assert sent is False
         assert len(seen) == email_service.MAX_ATTEMPTS
-        assert "Email not sent: HTTPStatusError (409 concurrent_idempotent_requests" in caplog.text
-        assert "still in flight" in caplog.text
+        assert "Email not sent: HTTPStatusError (409): a request under this key was still in flight" in caplog.text
+        assert "concurrent_idempotent_requests" not in caplog.text  # the status, not the body's word
 
     @pytest.mark.parametrize(
         ("answer", "logged"),
@@ -382,7 +384,7 @@ class TestARetry:
             (httpx.Response(503, text="unavailable"), "HTTPStatusError (503)"),
             (
                 httpx.Response(429, json={**_RATE_LIMITED, "message": "Too many requests"}),
-                "HTTPStatusError (429 rate_limit_exceeded)",
+                "HTTPStatusError (429)",
             ),
         ],
         ids=["server-error", "rate-limited"],
@@ -396,7 +398,9 @@ class TestARetry:
             sent = await email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
 
         assert sent is False
+        # The status alone reaches the log: not one word of the body's, even a known one.
         assert f"Email not sent: {logged}" in caplog.text
+        assert "rate_limit_exceeded" not in caplog.text
 
     async def test_a_name_the_provider_made_up_is_not_written_to_the_log(
         self, configured, monkeypatch, caplog
