@@ -5,6 +5,7 @@ row in the NextAuth `users` collection. Only the provider is replaced, at
 `email_service.send`, so every assertion is on the message that would have gone out.
 """
 
+import ast
 import asyncio
 import gc
 import logging
@@ -470,15 +471,31 @@ class TestTheBackgroundSender:
         assert gated_provider.sent == ["k1", "k2"]
 
 
+def _hands_mail_off(tree: ast.AST) -> bool:
+    """Any way a module can name the sender's hand-off: the bare name (an import), an
+    attribute on any alias of the module, or an import of the name under any alias."""
+    for node in ast.walk(tree):
+        named = (isinstance(node, ast.Attribute) and node.attr == "send_in_background") or (
+            isinstance(node, ast.Name) and node.id == "send_in_background"
+        )
+        imported = isinstance(node, ast.ImportFrom) and (node.module or "").endswith(
+            "job_notifications"
+        ) and any(alias.name == "send_in_background" for alias in node.names)
+        if named or imported:
+            return True
+    return False
+
+
 def test_the_reaper_is_the_only_caller_of_the_background_sender():
     """The convention stands on this: every other sender of mail awaits inline
     (`apps/backend/CLAUDE.md`, Jobs). A hand-off outside the reaper is a design change,
-    made there on purpose — not by a new service finding the function."""
+    made there on purpose — not by a new service finding the function. Read from the
+    syntax tree, so an alias does not slip past it."""
     app = Path(email_service.__file__).resolve().parents[1]
-    callers = sorted(
+    callers = [
         str(path.relative_to(app))
-        for path in app.rglob("*.py")
-        if path.name != "job_notifications.py" and "send_in_background(" in path.read_text()
-    )
+        for path in sorted(app.rglob("*.py"))
+        if path.name != "job_notifications.py" and _hands_mail_off(ast.parse(path.read_text()))
+    ]
 
     assert callers == ["services/job_reaper.py"]
