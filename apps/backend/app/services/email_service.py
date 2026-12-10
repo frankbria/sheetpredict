@@ -142,9 +142,10 @@ async def _ask(
         response = await _attempt(
             to, subject, text, idempotency_key=idempotency_key, headers=headers
         )
-    except httpx.TransportError as exc:
+    except (httpx.TransportError, httpx.DecodingError) as exc:
         # Whether the request reached the provider is not known (a ReadTimeout sent it);
-        # the same key is what makes asking again safe.
+        # the same key is what makes asking again safe. A body that cannot be decoded is
+        # an answer this service could not read — not a refusal, so not final.
         raise _Retryable(type(exc).__name__) from exc
     if _key_was_already_used(response):
         logger.info("Email not repeated: its idempotency key was already used")

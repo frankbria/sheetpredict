@@ -246,6 +246,24 @@ class TestARetry:
         assert [request.headers["idempotency-key"] for request in seen] == ["k", "k"]
         assert no_wait_between_attempts.waits == [email_service.RETRY_DELAYS_SECONDS[0]]
 
+    async def test_a_server_error_whose_body_cannot_be_read_is_asked_again(
+        self, configured, monkeypatch, no_wait_between_attempts
+    ):
+        # A 5xx whose body is not the encoding it claims. The answer could not be read,
+        # which is a failure to read it, not a refusal — `DecodingError` is not a
+        # `TransportError`, so it is named here. (Built as the request is answered: the
+        # body is decoded as it arrives.)
+        def unreadable(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(503, content=b"not gzip", headers={"Content-Encoding": "gzip"})
+
+        seen = _resend(monkeypatch, _then(unreadable, _accepted))
+
+        sent = await email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
+
+        assert sent is True
+        assert [request.headers["idempotency-key"] for request in seen] == ["k", "k"]
+        assert no_wait_between_attempts.waits == [email_service.RETRY_DELAYS_SECONDS[0]]
+
     @pytest.mark.parametrize(
         "busy",
         [

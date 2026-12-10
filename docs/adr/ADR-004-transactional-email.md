@@ -64,8 +64,9 @@ If every attempt gets that 409, the mail is logged not sent under its status alo
 (`HTTPStatusError (409)`): the first request may yet deliver it.
 
 **A send the provider did not take is retried in process (#1205).** Under the same
-idempotency key, at most 3 attempts with waits of 1 s and 2 s — for a transport error, a
-5xx, a 429 `rate_limit_exceeded` and a 409 `concurrent_idempotent_requests`. Anything
+idempotency key, at most 3 attempts with waits of 1 s and 2 s — for a transport error (an
+answer whose body cannot be decoded, included), a 5xx, a 429 `rate_limit_exceeded` and a 409
+`concurrent_idempotent_requests`. Anything
 else is final: a 400, 401, 403, 404 or 422, the quota refusals `daily_quota_exceeded`
 and `monthly_quota_exceeded` (which share the rate limit's 429), an unverified sender, or
 a body this service does not know. Retrying under the same key is safe for the reason the
