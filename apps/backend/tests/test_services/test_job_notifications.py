@@ -11,6 +11,7 @@ import logging
 import time
 import warnings
 from collections.abc import AsyncIterator, Coroutine
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -467,3 +468,17 @@ class TestTheBackgroundSender:
         gated_provider.answer.set()
         assert await draining == 0
         assert gated_provider.sent == ["k1", "k2"]
+
+
+def test_the_reaper_is_the_only_caller_of_the_background_sender():
+    """The convention stands on this: every other sender of mail awaits inline
+    (`apps/backend/CLAUDE.md`, Jobs). A hand-off outside the reaper is a design change,
+    made there on purpose — not by a new service finding the function."""
+    app = Path(email_service.__file__).resolve().parents[1]
+    callers = sorted(
+        str(path.relative_to(app))
+        for path in app.rglob("*.py")
+        if path.name != "job_notifications.py" and "send_in_background(" in path.read_text()
+    )
+
+    assert callers == ["services/job_reaper.py"]
