@@ -203,7 +203,7 @@ async def _stop_job_mail() -> None:
     )
     if dropped:
         logger.warning(
-            "job mail: %d notification(s) still unsent at shutdown were dropped", dropped
+            "job mail: %d notification(s) still in flight at shutdown were dropped", dropped
         )
 
 

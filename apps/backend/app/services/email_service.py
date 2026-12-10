@@ -11,7 +11,7 @@ from needing a provider. Both are read on every call (blank means unset, as comp
 import asyncio
 import logging
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 
 import httpx
 
@@ -130,7 +130,8 @@ async def _ask(
             to, subject, text, idempotency_key=idempotency_key, headers=headers
         )
     except httpx.TransportError as exc:
-        # Nothing reached the provider, so the same key is safe to use again.
+        # Whether the request reached the provider is not known (a ReadTimeout sent it);
+        # the same key is what makes asking again safe.
         raise _Retryable(type(exc).__name__) from exc
     if _key_was_already_used(response):
         logger.info("Email not repeated: its idempotency key was already used")
@@ -141,26 +142,19 @@ async def _ask(
     return True
 
 
-def _wait_before_retrying(waits: Iterator[float], attempt: int) -> float | None:
-    """How long to wait before the next attempt, or None when there is no next attempt."""
-    return None if attempt == MAX_ATTEMPTS else next(waits, None)
-
-
 async def _send_with_retries(
     to: str, subject: str, text: str, *, idempotency_key: str, headers: Mapping[str, str] | None
 ) -> bool:
     """The attempts and their waits. Any refusal that is not worth another attempt
     propagates, as the exception the caller logs."""
-    waits = iter(RETRY_DELAYS_SECONDS)
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             return await _ask(to, subject, text, idempotency_key=idempotency_key, headers=headers)
         except _Retryable as retry:
-            wait = _wait_before_retrying(waits, attempt)
-            if wait is None:
-                failure = retry.log_name  # the last attempt's, logged once below
+            if attempt == MAX_ATTEMPTS:
+                failure = retry.log_name
                 break
-            await _sleep(wait)
+            await _sleep(RETRY_DELAYS_SECONDS[attempt - 1])
     logger.warning("Email not sent: %s", failure)
     return False
 

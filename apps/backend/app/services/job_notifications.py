@@ -199,11 +199,8 @@ def training_failure_key(model_id: str) -> str:
     return f"training-{model_id}-failed"
 
 
-# --- The background sender (#1205) -------------------------------------------------
-#
-# The stale-job reaper hands each owner's mail here instead of awaiting it inside its
-# claim loop: a pass over many stale jobs then never waits on the provider. The training
-# task and the batch run still send inline.
+# --- The background sender (#1205): the stale-job reaper hands mail here instead of
+# --- awaiting it inside its claim loop; the training task and the batch run still send inline.
 
 
 class _Sender:
@@ -265,9 +262,8 @@ def send_in_background(notification: Coroutine[None, None, None]) -> None:
 async def wait_for_mail(timeout: float | None = None) -> int:
     """Wait for every notification handed off on this loop. Without a timeout, wait for
     all of them and return 0. With one, wait that long, then drop what is still pending
-    (queued behind the cap or mid-request) and return how many — and forget this loop's
-    sender, so a closed loop can be collected (a Semaphore keeps a reference to its loop
-    once it has been waited on)."""
+    (queued behind the cap or mid-request) and return how many. Either way this loop's
+    sender is forgotten once nothing is in flight — a shutdown drain, not a pause."""
     loop = asyncio.get_running_loop()
     sender = _senders.get(loop)
     if sender is None or not sender.tasks:
@@ -275,6 +271,7 @@ async def wait_for_mail(timeout: float | None = None) -> int:
     if timeout is None:
         while sender.tasks:
             await asyncio.gather(*list(sender.tasks), return_exceptions=True)
+        _senders.pop(loop, None)
         return 0
     _, pending = await asyncio.wait(set(sender.tasks), timeout=timeout)
     _senders.pop(loop, None)

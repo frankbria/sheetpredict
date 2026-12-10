@@ -246,10 +246,10 @@ class TestAFailureToNotify:
 
 @pytest.fixture(autouse=True)
 async def _no_mail_left_in_flight():
-    """A test that hands mail off drains it, so none is left on a closing loop. Bounded:
-    a test that failed with a send still gated must not hang its own teardown."""
+    """A test that hands mail off drains it itself. Bounded, so a test that failed with
+    a send still gated cannot hang its own teardown; and nothing may be left over."""
     yield
-    await job_notifications.wait_for_mail(timeout=2.0)
+    assert await job_notifications.wait_for_mail(timeout=2.0) == 0
 
 
 @pytest.fixture
@@ -353,11 +353,10 @@ class TestTheBackgroundSender:
         assert "RuntimeError" in caplog.text
         assert ADDRESS not in caplog.text
 
-    async def test_state_does_not_leak_from_one_event_loop_to_the_next(
-        self, monkeypatch, caplog
-    ):
+    async def test_state_does_not_leak_from_one_event_loop_to_the_next(self, monkeypatch):
         # Two loops in one process, as the test suite and a reload both produce. A sender
-        # bound to its first loop would refuse the second one's mail.
+        # bound to its first loop would refuse the second one's mail; the count is the
+        # check, since a task's failure in the background is not logged.
         monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
         monkeypatch.setenv("EMAIL_FROM", "SheetPredict <jobs@mail.example>")
         keys: list[str] = []
@@ -375,12 +374,10 @@ class TestTheBackgroundSender:
                 job_notifications.send_in_background(_training_mail("someone", f"k{n}"))
             await job_notifications.wait_for_mail()
 
-        with caplog.at_level(logging.WARNING, logger=job_notifications.logger.name):
-            await burst()
-            await asyncio.to_thread(asyncio.run, burst())
+        await burst()
+        await asyncio.to_thread(asyncio.run, burst())
 
         assert len(keys) == 12
-        assert "different event loop" not in caplog.text
 
     async def test_a_send_queued_behind_the_cap_that_is_dropped_is_closed(
         self, account, gated_provider

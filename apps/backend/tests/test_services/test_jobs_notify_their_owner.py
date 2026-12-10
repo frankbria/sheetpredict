@@ -89,10 +89,10 @@ async def slow_provider(monkeypatch) -> AsyncIterator[SimpleNamespace]:
 
 @pytest.fixture(autouse=True)
 async def _no_mail_left_in_flight():
-    """The reaper hands mail to the background sender; drain it so none is left on a
-    closing loop."""
+    """The reaper hands mail to the background sender; a test drains it itself. Bounded,
+    so a test that failed with a send still gated cannot hang its own teardown."""
     yield
-    await job_notifications.wait_for_mail()
+    assert await job_notifications.wait_for_mail(timeout=2.0) == 0
 
 
 async def _until(reached, seconds: float = 5.0) -> None:

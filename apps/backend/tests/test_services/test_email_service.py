@@ -66,7 +66,7 @@ class _Sleeps:
 def no_wait_between_attempts(monkeypatch) -> _Sleeps:
     """A retried send waits between attempts; the suite records the waits instead."""
     sleeps = _Sleeps()
-    monkeypatch.setattr(email_service, "_sleep", sleeps, raising=False)
+    monkeypatch.setattr(email_service, "_sleep", sleeps)
     return sleeps
 
 

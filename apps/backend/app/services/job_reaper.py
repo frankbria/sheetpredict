@@ -109,8 +109,6 @@ async def _reap_training(cutoff: datetime) -> int:
 
 
 def _mail_training_owner(doc: dict) -> None:
-    # Handed to the background sender, not awaited: the pass goes on to its next claim
-    # while the mail is sent beside it (#1205).
     job_notifications.send_in_background(
         job_notifications.job_finished(
             doc["user_id"],
@@ -183,7 +181,8 @@ async def _reap(
     """Claim each stale job with one conditional write that also records the refund
     it owes, then pay that refund and hand the owner's mail to the background sender
     (#494; #1205 — `mail_owner` neither raises nor awaits, so the pass never waits on
-    the provider and a cancellation between two claims loses no mail). Another worker's
+    the provider and a cancellation between two claims loses no mail; the one window
+    left is a cancellation during the claim's write itself, ADR-004). Another worker's
     claim between the read and the write makes the write match nothing, and this one
     moves on."""
     reaped = 0

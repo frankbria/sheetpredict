@@ -167,5 +167,8 @@ is part of the go-live checklist in #771, not code.
   and institution-email verification for an academic tier (#796).
 - **A durable retry is not built (#1205).** The in-process retry covers an outage of a few
   seconds; a mail lost to a longer one, or dropped at the shutdown deadline, is logged and
-  gone. Surviving a restart or an outage needs a stored record of who is owed which mail
-  (an outbox) and a sender that works through it.
+  gone. So is the one mail the hand-off cannot cover: the reaper cancelled during a claim's
+  write, after the server stored FAILED and before the client saw it (the refund is
+  recovered by the next start's `settle_pending`; the mail is not). Surviving a restart or
+  an outage needs a stored record of who is owed which mail (an outbox) and a sender that
+  works through it.

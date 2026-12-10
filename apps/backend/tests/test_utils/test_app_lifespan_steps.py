@@ -89,6 +89,7 @@ def _mail(key: str):
     return job_notifications.job_finished("someone", "Your training run", job_id="j1", key=key)
 
 
+@pytest.mark.asyncio
 async def test_stopping_the_mail_waits_for_what_is_being_sent(gated_mail):
     job_notifications.send_in_background(_mail("k"))
     stopping = asyncio.create_task(main._stop_job_mail())
@@ -101,6 +102,7 @@ async def test_stopping_the_mail_waits_for_what_is_being_sent(gated_mail):
     assert gated_mail.sent == ["k"]
 
 
+@pytest.mark.asyncio
 async def test_stopping_the_mail_drops_what_outlives_the_grace_and_says_how_many(
     gated_mail, monkeypatch, caplog
 ):
@@ -111,11 +113,12 @@ async def test_stopping_the_mail_drops_what_outlives_the_grace_and_says_how_many
     with caplog.at_level(logging.WARNING, logger=main.logger.name):
         await main._stop_job_mail()
 
-    assert "3" in caplog.text and "dropped" in caplog.text
+    assert "3 notification(s) still in flight at shutdown were dropped" in caplog.text
     assert "a@b.example" not in caplog.text
     assert await job_notifications.wait_for_mail(timeout=0) == 0  # nothing left behind
 
 
+@pytest.mark.asyncio
 async def test_stopping_the_mail_with_nothing_in_flight_says_nothing(caplog):
     with caplog.at_level(logging.WARNING, logger=main.logger.name):
         await main._stop_job_mail()
@@ -123,6 +126,7 @@ async def test_stopping_the_mail_with_nothing_in_flight_says_nothing(caplog):
     assert "dropped" not in caplog.text
 
 
+@pytest.mark.asyncio
 async def test_shutdown_drains_the_mail_before_it_closes_the_database(monkeypatch):
     client = SimpleNamespace(close=MagicMock())
     monkeypatch.setattr(main, "_connect_database", AsyncMock(return_value=client))
