@@ -184,13 +184,14 @@ async def test_shutdown_pays_the_usage_writes_before_it_waits_for_the_mail(monke
 
 
 @pytest.mark.asyncio
-async def test_a_failed_usage_flush_still_drains_the_mail(monkeypatch):
+async def test_a_failed_usage_flush_still_drains_the_mail_and_releases_the_rest(monkeypatch):
     steps: list[str] = []
-    client = SimpleNamespace(close=MagicMock())
+    client = SimpleNamespace(close=MagicMock(side_effect=lambda: steps.append("database closed")))
+    cleanup = AsyncMock(side_effect=lambda: steps.append("cache closed"))
     monkeypatch.setattr(main, "_connect_database", AsyncMock(return_value=client))
     monkeypatch.setattr(main, "initialize_openai_client", lambda: None)
     monkeypatch.setattr(main, "init_cache", AsyncMock())
-    monkeypatch.setattr(main, "cleanup_cache", AsyncMock())
+    monkeypatch.setattr(main, "cleanup_cache", cleanup)
     monkeypatch.setattr(main, "_reap_stale_jobs_once", AsyncMock())
 
     async def failing_flush() -> None:
@@ -208,8 +209,9 @@ async def test_a_failed_usage_flush_still_drains_the_mail(monkeypatch):
         async with main.lifespan(SimpleNamespace(state=SimpleNamespace())):
             pass
 
-    # The step that failed is reported; the mail still got its counted, bounded drop.
-    assert steps == ["usage flush failed", "mail drained"]
+    # The step that failed is reported; the mail still got its counted, bounded drop, and
+    # nothing the app holds was left open behind that failure.
+    assert steps == ["usage flush failed", "mail drained", "database closed", "cache closed"]
 
 
 def test_the_container_gives_the_shutdown_enough_time():

@@ -365,9 +365,11 @@ class TestARetry:
         assert sent is False
         assert "Email not sent: no attempt was made" in caplog.text
 
-    async def test_a_key_busy_through_every_attempt_is_logged_as_possibly_delivered(
+    async def test_a_key_busy_through_every_attempt_is_logged_by_its_status_alone(
         self, configured, monkeypatch, caplog
     ):
+        # Asked again, the key has either delivered or is a reuse (ADR-004 section 3), so
+        # the status says what happened; the log rule allows nothing more.
         seen = _resend(monkeypatch, _then(httpx.Response(409, json=_KEY_IN_FLIGHT)))
 
         with caplog.at_level(logging.WARNING, logger=email_service.logger.name):
@@ -375,7 +377,8 @@ class TestARetry:
 
         assert sent is False
         assert len(seen) == email_service.MAX_ATTEMPTS
-        assert "Email not sent: HTTPStatusError (409): a request under this key was still in flight" in caplog.text
+        assert "Email not sent: HTTPStatusError (409)" in caplog.text
+        assert "still in flight" not in caplog.text
         assert "concurrent_idempotent_requests" not in caplog.text  # the status, not the body's word
 
     @pytest.mark.parametrize(

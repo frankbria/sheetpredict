@@ -87,17 +87,6 @@ def _is_retryable(response: httpx.Response) -> bool:
     return response.status_code == httpx.codes.CONFLICT and _refusal_name(response) in _RETRYABLE_409
 
 
-def _retryable_name(response: httpx.Response) -> str:
-    """What the failure is logged as once the attempts run out: the status, and not one
-    word of the body's (the module's rule) — and for an in-flight key, why the mail may
-    still go out. The rule itself says which: a retried 429 is the rate limit, and a
-    retried 409 is the key still in flight."""
-    logged = f"HTTPStatusError ({response.status_code})"
-    if response.status_code == httpx.codes.CONFLICT:
-        logged += ": a request under this key was still in flight"
-    return logged
-
-
 def _payload(
     to: str, subject: str, text: str, headers: Mapping[str, str] | None
 ) -> dict[str, object]:
@@ -161,8 +150,9 @@ async def _ask(
         logger.info("Email not repeated: its idempotency key was already used")
         return True
     if _is_retryable(response):
-        # what raise_for_status would have raised; the 409 says why the mail may still go out
-        raise _Retryable(_retryable_name(response))
+        # what raise_for_status would have raised. An exhausted 409 means the key was
+        # still in flight: the first request may yet deliver (ADR-004 section 3).
+        raise _Retryable(f"HTTPStatusError ({response.status_code})")
     response.raise_for_status()
     return True
 

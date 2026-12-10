@@ -60,6 +60,8 @@ not a lost mail and no warning is written for it (#1204). A 409 that says the fi
 request is still in flight (`concurrent_idempotent_requests`) is asked again, under the
 same key, after 1 s and again after 2 s: by then the key has either delivered (the
 original answer comes back) or is refused as a reuse, and both mean the owner was mailed.
+If every attempt gets that 409, the mail is logged not sent under its status alone
+(`HTTPStatusError (409)`): the first request may yet deliver it.
 
 **A send the provider did not take is retried in process (#1205).** Under the same
 idempotency key, at most 3 attempts with waits of 1 s and 2 s — for a transport error, a

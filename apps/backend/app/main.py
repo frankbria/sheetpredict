@@ -244,13 +244,13 @@ async def lifespan(app: FastAPI):
 
     try:
         await flush_usage_tracking()
-    finally:  # a step that fails must not cost the mail its counted, bounded drop
+    finally:
+        # The mail gets its counted, bounded drop and the app's connections are released
+        # whatever the flush did; the flush's own failure propagates last.
         await _stop_job_mail()
-
-    # Cleanup
-    client.close()
-    await cleanup_cache()
-    await _close_rate_limit_store(app)
+        client.close()
+        await cleanup_cache()
+        await _close_rate_limit_store(app)
 
 
 # ✅ Create the app only once
