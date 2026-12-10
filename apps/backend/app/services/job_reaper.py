@@ -27,7 +27,7 @@ paying it leaves it for the next pass (``app/billing/owed_refunds.py``, #1032).
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -108,13 +108,17 @@ async def _reap_training(cutoff: datetime) -> int:
     return await _reap(coll, _stale_filter(cutoff), _training_failure, _mail_training_owner)
 
 
-async def _mail_training_owner(doc: dict) -> None:
-    await job_notifications.job_finished(
-        doc["user_id"],
-        "Your training run",
-        job_id=doc["model_id"],
-        failure_reason=_REASON,
-        key=job_notifications.training_failure_key(doc["model_id"]),
+def _mail_training_owner(doc: dict) -> None:
+    # Handed to the background sender, not awaited: the pass goes on to its next claim
+    # while the mail is sent beside it (#1205).
+    job_notifications.send_in_background(
+        job_notifications.job_finished(
+            doc["user_id"],
+            "Your training run",
+            job_id=doc["model_id"],
+            failure_reason=_REASON,
+            key=job_notifications.training_failure_key(doc["model_id"]),
+        )
     )
 
 
@@ -142,8 +146,8 @@ async def _reap_batch(cutoff: datetime) -> int:
     )
 
 
-async def _mail_batch_owner(doc: dict) -> None:
-    await job_notifications.batch_job_finished(doc["job_id"])
+def _mail_batch_owner(doc: dict) -> None:
+    job_notifications.send_in_background(job_notifications.batch_job_finished(doc["job_id"]))
 
 
 def _batch_failure(doc: dict) -> tuple[dict, dict]:
@@ -174,12 +178,14 @@ async def _reap(
     coll: AsyncIOMotorCollection,
     stale: dict,
     failure: Callable[[dict], tuple[dict, dict]],
-    mail_owner: Callable[[dict], Awaitable[None]],
+    mail_owner: Callable[[dict], None],
 ) -> int:
     """Claim each stale job with one conditional write that also records the refund
-    it owes, then pay that refund and mail the owner (#494; `mail_owner` never raises).
-    Another worker's claim between the read and the write makes the write match nothing,
-    and this one moves on."""
+    it owes, then pay that refund and hand the owner's mail to the background sender
+    (#494; #1205 — `mail_owner` neither raises nor awaits, so the pass never waits on
+    the provider and a cancellation between two claims loses no mail). Another worker's
+    claim between the read and the write makes the write match nothing, and this one
+    moves on."""
     reaped = 0
     while (doc := await coll.find_one(stale)) is not None:
         fields, refund = failure(doc)
@@ -190,6 +196,6 @@ async def _reap(
             finally:
                 # The job reads FAILED from here on and no later pass sees it again, so
                 # a refund that could not be paid now must not cost the owner the mail.
-                await mail_owner(doc)
+                mail_owner(doc)
             reaped += 1
     return reaped
