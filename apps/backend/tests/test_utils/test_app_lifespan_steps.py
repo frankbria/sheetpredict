@@ -4,13 +4,36 @@ The lifespan was one function at cyclomatic complexity 11. Two of its pieces had
 test of their own: the periodic stale-job sweep and closing the rate-limit store.
 """
 import asyncio
+import logging
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app import main
-from app.services import job_reaper
+from app.services import email_service, job_notifications, job_reaper
+
+
+@pytest.fixture
+async def gated_mail(monkeypatch) -> AsyncIterator[SimpleNamespace]:
+    """Configured mail whose provider answers nothing until the test opens `answer`.
+    No database here: the two reads a send makes are replaced."""
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
+    monkeypatch.setenv("EMAIL_FROM", "SheetPredict <jobs@mail.example>")
+    gate = SimpleNamespace(answer=asyncio.Event(), sent=[])
+
+    async def deliver(to, subject, text, *, idempotency_key, headers) -> bool:
+        await gate.answer.wait()
+        gate.sent.append(idempotency_key)
+        return True
+
+    monkeypatch.setattr(email_service, "send", deliver)
+    monkeypatch.setattr(job_notifications, "wants_job_emails", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_notifications, "_address_of", AsyncMock(return_value="a@b.example"))
+    yield gate
+    gate.answer.set()
+    await job_notifications.wait_for_mail()
 
 
 @pytest.mark.asyncio
@@ -54,3 +77,70 @@ async def test_stopping_the_sweep_cancels_it_and_tolerates_there_being_none():
     await main._stop_reaper(SimpleNamespace(state=SimpleNamespace()))
 
     assert task.cancelled()
+
+
+# --- Job mail at shutdown (#1205) --------------------------------------------------
+#
+# The stale-job reaper hands mail to the background sender; shutdown gives it a bounded
+# time to finish before the database it reads from closes.
+
+
+def _mail(key: str):
+    return job_notifications.job_finished("someone", "Your training run", job_id="j1", key=key)
+
+
+async def test_stopping_the_mail_waits_for_what_is_being_sent(gated_mail):
+    job_notifications.send_in_background(_mail("k"))
+    stopping = asyncio.create_task(main._stop_job_mail())
+    await asyncio.sleep(0.05)
+
+    assert not stopping.done()  # the send is in flight and the grace has not run out
+
+    gated_mail.answer.set()
+    await stopping
+    assert gated_mail.sent == ["k"]
+
+
+async def test_stopping_the_mail_drops_what_outlives_the_grace_and_says_how_many(
+    gated_mail, monkeypatch, caplog
+):
+    monkeypatch.setattr(job_notifications, "MAIL_SHUTDOWN_GRACE_SECONDS", 0.05)
+    for n in range(3):
+        job_notifications.send_in_background(_mail(f"k{n}"))
+
+    with caplog.at_level(logging.WARNING, logger=main.logger.name):
+        await main._stop_job_mail()
+
+    assert "3" in caplog.text and "dropped" in caplog.text
+    assert "a@b.example" not in caplog.text
+    assert await job_notifications.wait_for_mail(timeout=0) == 0  # nothing left behind
+
+
+async def test_stopping_the_mail_with_nothing_in_flight_says_nothing(caplog):
+    with caplog.at_level(logging.WARNING, logger=main.logger.name):
+        await main._stop_job_mail()
+
+    assert "dropped" not in caplog.text
+
+
+async def test_shutdown_drains_the_mail_before_it_closes_the_database(monkeypatch):
+    client = SimpleNamespace(close=MagicMock())
+    monkeypatch.setattr(main, "_connect_database", AsyncMock(return_value=client))
+    monkeypatch.setattr(main, "initialize_openai_client", lambda: None)
+    monkeypatch.setattr(main, "init_cache", AsyncMock())
+    monkeypatch.setattr(main, "cleanup_cache", AsyncMock())
+    monkeypatch.setattr(main, "_reap_stale_jobs_once", AsyncMock())
+    drains: list[tuple[float | None, bool]] = []
+
+    async def spy(timeout=None) -> int:
+        drains.append((timeout, client.close.called))
+        return 0
+
+    monkeypatch.setattr(job_notifications, "wait_for_mail", spy)
+
+    async with main.lifespan(SimpleNamespace(state=SimpleNamespace())):
+        pass
+
+    # Once, for the grace period, and before the database client closed under it.
+    assert drains == [(job_notifications.MAIL_SHUTDOWN_GRACE_SECONDS, False)]
+    assert client.close.called

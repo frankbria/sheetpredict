@@ -192,6 +192,21 @@ async def _stop_reaper(app: FastAPI) -> None:
             pass
 
 
+async def _stop_job_mail() -> None:
+    """Wait, for a bounded time, for mail the background sender is still sending (#1205),
+    then drop what is left and say how many. Runs before the database closes: a send
+    reads the account's address and preference."""
+    from app.services import job_notifications
+
+    dropped = await job_notifications.wait_for_mail(
+        timeout=job_notifications.MAIL_SHUTDOWN_GRACE_SECONDS
+    )
+    if dropped:
+        logger.warning(
+            "job mail: %d notification(s) still unsent at shutdown were dropped", dropped
+        )
+
+
 async def _close_rate_limit_store(app: FastAPI) -> None:
     store = getattr(app.state, "rate_limit_store", None)
     if store is not None and hasattr(store, "close"):
@@ -220,8 +235,10 @@ async def lifespan(app: FastAPI):
 
     yield
 
-    # Stop the background reaper first.
+    # Stop the background reaper first, then give the mail it handed off a bounded time
+    # to go out before the database it reads from closes (#1205).
     await _stop_reaper(app)
+    await _stop_job_mail()
 
     # Cleanup
     # Drain any in-flight fire-and-forget API-key usage writes before the Mongo
