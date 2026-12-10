@@ -451,3 +451,19 @@ class TestTheBackgroundSender:
         assert await job_notifications.wait_for_mail(timeout=timeout) == 0
 
         assert asyncio.get_running_loop() not in job_notifications._senders
+
+    async def test_an_untimed_drain_waits_for_mails_handed_off_while_it_waits(
+        self, account, gated_provider
+    ):
+        job_notifications.send_in_background(_training_mail(account, "k1"))
+        await _until(lambda: gated_provider.started == 1)
+
+        draining = asyncio.create_task(job_notifications.wait_for_mail())
+        await asyncio.sleep(0)  # the drain is now waiting on the first send
+        job_notifications.send_in_background(_training_mail(account, "k2"))
+        await _until(lambda: gated_provider.started == 2)
+
+        assert not draining.done()  # the latecomer is waited for too
+        gated_provider.answer.set()
+        assert await draining == 0
+        assert gated_provider.sent == ["k1", "k2"]

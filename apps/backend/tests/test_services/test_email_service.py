@@ -4,6 +4,7 @@ The transport is the seam: every test hands the service an `httpx.MockTransport`
 request that would reach api.resend.com is the thing asserted on.
 """
 
+import asyncio
 import json
 import logging
 import threading
@@ -412,6 +413,28 @@ class TestARetry:
         assert "Email not sent: HTTPStatusError (503)" in caplog.text
         assert "customer.example" not in caplog.text
         assert "forged" not in caplog.text
+
+    async def test_a_cancellation_during_a_wait_between_attempts_is_not_swallowed(
+        self, configured, monkeypatch
+    ):
+        # The shutdown drain cancels a send mid-retry and bounds shutdown by it, so a
+        # cancellation must pass through `send`: it logs an Exception, and this is not one.
+        _resend(monkeypatch, _then(httpx.Response(503, text="unavailable")))
+        waiting = asyncio.Event()
+
+        async def hold(seconds: float) -> None:
+            waiting.set()
+            await asyncio.sleep(30)
+
+        monkeypatch.setattr(email_service, "_sleep", hold)
+        sending = asyncio.create_task(
+            email_service.send("a@b.example", "Hello", "Body", idempotency_key="k")
+        )
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+
+        sending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sending
 
     @pytest.mark.parametrize(
         ("status", "requests", "logged"),
