@@ -127,9 +127,16 @@ Python or a Docker bundle; neither needs SheetPredict to run.
 
 ## Built to be trusted
 
-- **Your file is never sent whole to an AI provider.** AI features see a statistical profile of your
-  data and at most five sample rows. The in-app upload scans for personal information and asks before storing a
-  high-risk file; you can keep a masked copy instead.
+- **Your file is never sent whole to an AI provider.** The only AI provider is OpenAI, and only when a key
+  is set. What it sees:
+  - **The dataset summary:** the file's name, its row and column counts, column names, types, statistics, and
+    up to five example values per column. The cells come from a copy with detected personal information masked;
+    the file name is not masked, so rename a file whose name identifies someone before uploading it.
+  - **The chat assistant:** that summary, plus everything you type.
+  - **Explanations and error analysis:** model metrics, feature and class names, and aggregate error patterns.
+
+  The in-app upload scans for personal information and asks before storing a high-risk file; you can keep a
+  masked copy instead. Detection is pattern-based, so treat it as a safety net, not a guarantee.
 - **No AI key? Still works.** Summaries, guidance and analysis fall back to rule-based answers, so the
   whole workflow runs without an OpenAI key; only the chat assistant needs one. With a key, calls run
   behind a circuit breaker, per-account quotas and a daily ceiling.
@@ -177,7 +184,11 @@ The API's interactive docs are at <http://localhost:8000/docs>.
 > Google or GitHub sign-in.
 
 **Optional services.** You don't need any of these to try it:
-- **OpenAI** powers the AI summaries and guidance; without a key, the rule-based fallbacks answer.
+- **OpenAI** (`OPENAI_API_KEY`, model `OPENAI_MODEL`, default `gpt-4o-mini`) powers the AI summaries,
+  explanations and the chat assistant, billed to your key. Without a key, the rule-based fallbacks answer and
+  the chat assistant is unavailable. `.env.example` sets a placeholder key, which the backend still sends to
+  OpenAI, where it's rejected; blank it out to make no OpenAI calls at all. A global cap of
+  `AI_CALLS_DAILY_CEILING` model calls a day (default 500) sits on top of per-account quotas.
 - **Redis** shares the cache and rate limits across workers.
 - **Stripe** turns on billing; without keys, every account runs on the free tier.
 
