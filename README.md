@@ -129,8 +129,9 @@ Python or a Docker bundle; neither needs SheetPredict to run.
 
 - **Your file is never sent whole to an AI provider.** The only AI provider is OpenAI, and only when a key
   is set. What it sees:
-  - **The dataset summary:** column names, types, statistics, and up to five example values per column. It's
-    built from a copy with detected personal information masked.
+  - **The dataset summary:** the file's name, its row and column counts, column names, types, statistics, and
+    up to five example values per column. The cells come from a copy with detected personal information masked;
+    the file name is not masked, so rename a file whose name identifies someone before uploading it.
   - **The chat assistant:** that summary, plus everything you type.
   - **Explanations and error analysis:** model metrics, feature and class names, and aggregate error patterns.
 
