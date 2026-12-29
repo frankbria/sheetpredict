@@ -1,8 +1,8 @@
 import { COMPANY } from '@/lib/legal/company'
 
 /**
- * The support and privacy addresses from `COMPANY`. No response time is stated: the
- * owner has not set one. When they do, it is one more sentence in the first paragraph.
+ * The support and privacy addresses from `COMPANY`, and the reply time the owner set
+ * for support, in their wording.
  */
 export function ContactAnswer() {
   return (
@@ -10,7 +10,7 @@ export function ContactAnswer() {
       <h2 id="contact-heading">How do I contact support?</h2>
       <p>
         Email <a href={`mailto:${COMPANY.supportEmail}`}>{COMPANY.supportEmail}</a> about billing,
-        refunds, your account or anything in the product.
+        refunds, your account or anything in the product. We reply within 48 business hours.
       </p>
       <p>
         For questions about your personal data or to exercise your privacy rights, email{' '}
