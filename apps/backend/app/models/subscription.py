@@ -233,6 +233,15 @@ class Subscription(Document):
         None,
         description="When the re-check moved the account to Pro or handed it to support",
     )
+    # An owed move to Pro (`academic_recheck.finish_move`). Not cleared with the
+    # Academic stamp: the move and its email outlive the row leaving Academic.
+    academic_pro_move_owed_at: datetime | None = Field(
+        None,
+        description="When the re-check recorded a move to Pro it has yet to finish",
+    )
+    academic_pro_move_due: datetime | None = Field(
+        None, description="The re-check date the owed move's email states"
+    )
 
     # Written and cleared only by the reconciliation, with raw writes that leave
     # `updated_at` alone, so its race check on repairs is unaffected (#1228).

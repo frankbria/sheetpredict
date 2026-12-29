@@ -279,33 +279,108 @@ class TestRun:
         assert "on 22 January 2028, will be $29 a month" in sent[0]["text"]
         assert (await _row(user))["academic_handled_at"] is not None
 
-    async def test_a_moved_email_that_fails_is_handed_to_support_and_counted(
+    async def test_a_moved_email_that_fails_is_owed_and_sent_by_a_later_run(
         self, academic, monkeypatch, switched
     ):
-        to_support: list[dict] = []
+        outcome = {"provider": False}
+        delivered: list[dict] = []
 
-        async def _customer_mail_fails(
-            to, subject, text, *, idempotency_key, headers=None
-        ):
-            if to == "support@sheetpredict.app":
-                to_support.append({"subject": subject, "text": text})
-                return True
-            return False
+        async def _flaky(to, subject, text, *, idempotency_key, headers=None):
+            if outcome["provider"]:
+                delivered.append({"to": to, "subject": subject, "key": idempotency_key})
+            return outcome["provider"]
 
-        monkeypatch.setattr(
-            academic_recheck.email_service, "send", _customer_mail_fails
-        )
+        monkeypatch.setattr(academic_recheck.email_service, "send", _flaky)
         user = await academic(academic_notice_sent_at=DUE - NOTICE)
 
         _, failed = await run(apply=True, now=DUE)
+        assert failed["move to Pro"] == 1 and len(switched) == 1
+        assert (await _row(user))[academic_recheck.MOVE_OWED] is not None
 
-        assert failed["move to Pro"] == 1
-        assert len(switched) == 1
-        assert [m["subject"] for m in to_support] == [
-            "Academic re-check: a Pro move email did not go out"
-        ]
-        assert (
-            user in to_support[0]["text"] and "22 January 2028" in to_support[0]["text"]
+        # The webhook then moves the row to Pro and clears the Academic stamp.
+        await Subscription.get_motor_collection().update_one(
+            {"user_id": user},
+            {
+                "$set": {"plan_tier": PlanTier.PRO.value},
+                "$unset": {"academic_qualified_at": "", "academic_handled_at": ""},
+            },
+        )
+        outcome["provider"] = True
+        due, failed = await run(apply=True, now=DUE + timedelta(days=1))
+
+        assert due[academic_recheck.OWED] == 1 and not failed
+        assert len(switched) == 1  # already Pro: not switched again
+        assert [m["subject"] for m in delivered] == ["Your plan is now Pro"]
+        assert academic_recheck.MOVE_OWED not in await _row(user)
+
+    async def test_a_failed_switch_is_owed_and_made_by_a_later_run(
+        self, academic, sent, switched, monkeypatch
+    ):
+        real_switch = stripe_client.switch_subscription_price
+
+        async def _down(*args):
+            raise stripe_client.BillingProviderError("down")
+
+        monkeypatch.setattr(stripe_client, "switch_subscription_price", _down)
+        user = await academic(academic_notice_sent_at=DUE - NOTICE)
+
+        _, failed = await run(apply=True, now=DUE)
+        assert failed["move to Pro"] == 1 and not sent
+        assert (await _row(user))[academic_recheck.MOVE_OWED] is not None
+
+        monkeypatch.setattr(stripe_client, "switch_subscription_price", real_switch)
+        _, failed = await run(apply=True, now=DUE + timedelta(days=1))
+
+        assert not failed
+        assert switched == [(f"sub_{user}", "price_pro_month")]
+        assert [m["subject"] for m in sent] == ["Your plan is now Pro"]
+
+    async def test_a_renewal_cancels_a_move_stripe_has_not_made(
+        self, academic, sent, switched, monkeypatch
+    ):
+        async def _down(*args):
+            raise stripe_client.BillingProviderError("down")
+
+        monkeypatch.setattr(stripe_client, "switch_subscription_price", _down)
+        users = Subscription.get_motor_collection().database["users"]
+        user = await academic(academic_notice_sent_at=DUE - NOTICE)
+        await run(apply=True, now=DUE)
+
+        signed_in = DUE + timedelta(hours=2)
+        await users.update_one(
+            {"_id": ObjectId(user)},
+            {
+                "$set": {
+                    "verified_email": "ada@ox.ac.uk",
+                    "verified_email_at": signed_in,
+                }
+            },
+        )
+        await run(apply=True, now=DUE + timedelta(days=1))
+
+        row = await _row(user)
+        assert academic_recheck.MOVE_OWED not in row
+        assert "academic_handled_at" not in row and not sent
+
+    async def test_an_account_handed_to_support_renews_when_it_signs_in(
+        self, academic, sent, switched
+    ):
+        user = await academic(
+            account={
+                "verified_email": "ada@ox.ac.uk",
+                "verified_email_at": DUE + timedelta(days=3),
+            },
+            academic_workspace=None,
+            academic_notice_sent_at=DUE - NOTICE,
+            academic_handled_at=DUE,
+        )
+
+        await run(apply=True, now=DUE + timedelta(days=4))
+
+        row = await _row(user)
+        assert "academic_handled_at" not in row
+        assert row["academic_qualified_at"].replace(tzinfo=UTC) == DUE + timedelta(
+            days=3
         )
 
     async def test_a_handled_account_is_not_moved_twice(self, academic, sent, switched):
@@ -350,30 +425,36 @@ class TestRun:
         assert row["academic_qualified_at"].replace(tzinfo=UTC) == signed_in
         assert "academic_notice_sent_at" not in row
 
-    async def test_a_failed_switch_is_counted_and_marks_nothing(
-        self, academic, sent, monkeypatch
-    ):
-        async def _down(*args):
-            raise stripe_client.BillingProviderError("down")
-
-        monkeypatch.setattr(stripe_client, "switch_subscription_price", _down)
-        monkeypatch.setattr(
-            settings, "STRIPE_PRICE_PRO", "price_pro_month", raising=False
-        )
-        user = await academic(academic_notice_sent_at=DUE - NOTICE)
-
-        _, failed = await run(apply=True, now=DUE)
-
-        assert failed["move to Pro"] == 1
-        assert not sent
-        assert "academic_handled_at" not in await _row(user)
-
     async def test_an_unstamped_academic_row_is_stamped(self, academic, sent, switched):
         user = await academic(academic_qualified_at=None)
 
         await run(apply=True, now=DUE)
 
         assert (await _row(user))["academic_qualified_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_new_subscription_starts_its_recheck_afresh(academic, sent, switched):
+    """Progress an earlier subscription left must not count as the new one's notice."""
+    from app.billing.academic import record_academic_qualification
+
+    user = await academic(
+        academic_subscription_id="sub_the_old_one",
+        academic_notice_sent_at=DUE - NOTICE,
+        academic_reminder_sent_at=DUE - timedelta(days=7),
+        academic_handled_at=DUE,
+    )
+
+    await record_academic_qualification(user)
+
+    row = await _row(user)
+    assert row["academic_subscription_id"] == f"sub_{user}"
+    for field in (
+        "academic_notice_sent_at",
+        "academic_reminder_sent_at",
+        "academic_handled_at",
+    ):
+        assert field not in row
 
 
 @pytest.mark.asyncio

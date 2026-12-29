@@ -11,7 +11,9 @@ Each Academic subscription is re-checked 12 months after it qualified
   proration, and is told so at once, before that bill. Any other account (a
   personal Google account on a university address, or no recorded domain) is
   handed to support, which handles it by hand. Nobody is moved automatically
-  otherwise.
+  otherwise. The move is recorded as owed before Stripe is asked, and a later
+  run finishes a switch or an email that failed, even after the webhook has taken
+  the row off Academic.
 * Nobody moves to Pro unless the notice went out at least 30 days earlier: a notice
   that could not be sent is not recorded, so the move waits for it. A notice sent
   late moves the date out to 30 days after it.
@@ -54,9 +56,18 @@ TERM = timedelta(days=365)
 NOTICE = timedelta(days=30)
 REMINDER = timedelta(days=7)
 
+#: An owed move to Pro and the due date it states. Not cleared by the webhook when
+#: the row leaves Academic: a later run finishes the move and its email.
+MOVE_OWED = "academic_pro_move_owed_at"
+MOVE_DUE = "academic_pro_move_due"
+
 #: Prices the emails state, from the plan list (`lib/billing/plans.json`).
 ACADEMIC_PRICE = "$8"
 PRO_PRICE = "$29"
+
+
+#: The count of moves owed from earlier runs.
+OWED = "owed move to Pro"
 
 
 class Action(StrEnum):
@@ -111,10 +122,11 @@ def decide(case: Case, now: datetime) -> Action:
     due = due_date(case)
     if due is None or case.qualified_at is None:
         return Action.STAMP
-    if case.handled_at is not None:
-        return Action.WAIT
+    # Renewal first: an account handed to support that then signs in is confirmed.
     if _renewed(case, case.qualified_at + TERM):
         return Action.RENEW
+    if case.handled_at is not None:
+        return Action.WAIT
     if case.notice_sent_at is None:
         return Action.NOTICE if now >= due - NOTICE else Action.WAIT
     if now >= due:
@@ -219,17 +231,6 @@ def support_email(user_id: str, case: Case, due: datetime) -> tuple[str, str]:
     return "Academic re-check needs a person", body
 
 
-def unsent_email(user_id: str, charge_on: datetime | None) -> tuple[str, str]:
-    """To support: a move to Pro whose customer email did not go out."""
-    charge = _day(charge_on) if charge_on else "the next billing date"
-    body = (
-        f"The Academic re-check moved account {user_id} to Pro, but the email telling "
-        f"them could not be sent. Please tell them before their first Pro charge on "
-        f'{charge}, using the approved "Your plan is now Pro" text.\n'
-    )
-    return "Academic re-check: a Pro move email did not go out", body
-
-
 # ---------------------------------------------------------------- reading
 
 
@@ -275,9 +276,13 @@ def case_of(row: dict[str, Any], account: dict[str, Any]) -> Case:
 # ---------------------------------------------------------------- acting
 
 
-async def _mark(row: dict[str, Any], update: dict[str, Any]) -> None:
-    """Write the step on the row, only if it is still the same qualification."""
-    await Subscription.get_motor_collection().update_one(
+async def _mark(row: dict[str, Any], update: dict[str, Any]) -> bool:
+    """Write the step on the row, only if it is still the same qualification.
+
+    False when the row changed under the run (a renewal, a cancellation, a new
+    subscription): the step is then not taken.
+    """
+    result = await Subscription.get_motor_collection().update_one(
         {
             "_id": row["_id"],
             "academic_qualified_at": row.get("academic_qualified_at"),
@@ -285,6 +290,7 @@ async def _mark(row: dict[str, Any], update: dict[str, Any]) -> None:
         },
         update,
     )
+    return result.matched_count == 1
 
 
 def _key(kind: str, row: dict[str, Any]) -> str:
@@ -316,6 +322,7 @@ async def _renew(row: dict[str, Any], account: dict[str, Any]) -> bool:
                 "academic_notice_sent_at": "",
                 "academic_reminder_sent_at": "",
                 "academic_handled_at": "",
+                MOVE_OWED: "",
             },
         },
     )
@@ -342,30 +349,57 @@ async def _notify(
     return True
 
 
-async def _move(
-    row: dict[str, Any], account: dict[str, Any], case: Case, now: datetime
-) -> bool:
-    """Switch to Pro from the next bill, then tell the customer at once.
+async def _move(row: dict[str, Any], case: Case, now: datetime) -> bool:
+    """Record the move as owed, then make it.
 
-    The webhook that follows the switch takes the row off Academic, so a run never
-    sees it again: an email that fails here is handed to support, by account id,
-    to send by hand before the first Pro charge, and the run counts a failure.
+    The owed marker is written first and is not one of the fields the webhook
+    clears when the row leaves Academic, so a switch or an email that fails here is
+    finished by a later run (`finish_move`), whatever the row's tier is by then.
     """
-    price = stripe_client.price_for(PlanTier.PRO, "month")
-    subscription_id = row.get("stripe_subscription_id")
-    if not price or not subscription_id:
+    owed = {MOVE_OWED: now, MOVE_DUE: due_date(case) or now, "academic_handled_at": now}
+    if not await _mark(row, {"$set": owed}):
         return False
-    await stripe_client.switch_subscription_price(subscription_id, price)
-    await _mark(row, {"$set": {"academic_handled_at": now}})
-    due = due_date(case) or now
-    charge_on = _when(row.get("current_period_end"))
-    if await _mail(account.get("email"), "moved", row, moved_email(due, charge_on)):
+    return await finish_move(row["_id"])
+
+
+async def finish_move(row_id: Any) -> bool:
+    """Make an owed move: switch to Pro if not yet switched, then email the customer.
+
+    The marker goes only when the email went out. A row cancelled meanwhile owes
+    nothing (no Pro bill will come); a row that is no longer Academic or Pro (the
+    customer chose another plan) is not switched and only clears the marker.
+    """
+    collection = Subscription.get_motor_collection()
+    row = await collection.find_one({"_id": row_id, MOVE_OWED: {"$exists": True}})
+    if row is None:
         return True
-    logger.error("Academic re-check moved an account to Pro but could not email it")
-    await _mail(
-        SUPPORT_EMAIL, "moved-unsent", row, unsent_email(row["user_id"], charge_on)
+    tier = row.get("plan_tier")
+    if row.get("status") == SubscriptionStatus.CANCELED.value or tier not in (
+        PlanTier.ACADEMIC.value,
+        PlanTier.PRO.value,
+    ):
+        await collection.update_one(
+            {"_id": row_id}, {"$unset": {MOVE_OWED: "", MOVE_DUE: ""}}
+        )
+        return True
+    if tier == PlanTier.ACADEMIC.value:
+        price = stripe_client.price_for(PlanTier.PRO, "month")
+        subscription_id = row.get("stripe_subscription_id")
+        if not price or not subscription_id:
+            return False
+        await stripe_client.switch_subscription_price(subscription_id, price)
+    account = await _account(row["user_id"])
+    due = _when(row.get(MOVE_DUE)) or _when(row.get(MOVE_OWED)) or datetime.now(UTC)
+    message = moved_email(due, _when(row.get("current_period_end")))
+    key = f"academic-moved:{row.get('stripe_subscription_id')}:{due.isoformat()}"
+    to = account.get("email")
+    if not to or not await email_service.send(to, *message, idempotency_key=key):
+        logger.error("Academic re-check owes a moved-to-Pro email it could not send")
+        return False
+    await collection.update_one(
+        {"_id": row_id}, {"$unset": {MOVE_OWED: "", MOVE_DUE: ""}}
     )
-    return False
+    return True
 
 
 async def _hand_to_support(row: dict[str, Any], case: Case, now: datetime) -> bool:
@@ -394,7 +428,7 @@ async def act(
             row, account, case, now, reminder=action is Action.REMINDER
         )
     if action is Action.MOVE:
-        return await _move(row, account, case, now)
+        return await _move(row, case, now)
     if action is Action.SUPPORT:
         return await _hand_to_support(row, case, now)
     return True
@@ -430,7 +464,26 @@ async def run(
             done = False
         if not done:
             failed[action.value] += 1
+    await _finish_owed_moves(apply, now, due, failed)
     return due, failed
+
+
+async def _finish_owed_moves(
+    apply: bool, now: datetime, due: Counter[str], failed: Counter[str]
+) -> None:
+    """Retry moves an earlier run recorded but could not finish (switch or email)."""
+    earlier = {MOVE_OWED: {"$exists": True, "$lt": now}}
+    async for row in Subscription.get_motor_collection().find(earlier, {"_id": 1}):
+        due[OWED] += 1
+        if not apply:
+            continue
+        try:
+            done = await finish_move(row["_id"])
+        except Exception as exc:  # noqa: BLE001 - counted by class, the run goes on
+            logger.error("Academic re-check owed move failed: %s", type(exc).__name__)
+            done = False
+        if not done:
+            failed[OWED] += 1
 
 
 def report(due: Counter[str], failed: Counter[str], applied: bool) -> list[str]:
@@ -440,6 +493,7 @@ def report(due: Counter[str], failed: Counter[str], applied: bool) -> list[str]:
         f"applied: {'yes' if applied else 'no (dry run)'}",
     ]
     lines += [f"{action.value}: {due[action.value]}" for action in Action]
+    lines.append(f"{OWED}: {due[OWED]}")
     lines += [f"failed {name}: {count}" for name, count in sorted(failed.items())]
     return lines
 

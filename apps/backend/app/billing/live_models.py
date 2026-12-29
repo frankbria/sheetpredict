@@ -42,7 +42,9 @@ async def live_model_count(user_id: str) -> int:
     return await MLModel.get_motor_collection().count_documents(_live(user_id))
 
 
-async def _refuse(user_id: str, tier: PlanTier, limit: int, used: int, message: str) -> None:
+async def _refuse(
+    user_id: str, tier: PlanTier, limit: int, used: int, message: str
+) -> None:
     quota_denials.labels(metric=METRIC, tier=tier.value).inc()
     await product_events.record(
         user_id, product_events.QUOTA_DENIED, metric=METRIC, tier=tier.value
@@ -88,7 +90,10 @@ async def refuse_deploy_past_the_limit(user_id: str) -> None:
 async def _deployed_before(model: MLModel) -> int:
     """How many of the tenant's live models were deployed before this one."""
     earlier = {"deployed_at": {"$lt": model.deployed_at}}
-    same_moment = {"deployed_at": model.deployed_at, "model_id": {"$lt": model.model_id}}
+    same_moment = {
+        "deployed_at": model.deployed_at,
+        "model_id": {"$lt": model.model_id},
+    }
     query = {**_live(model.user_id), "$or": [earlier, same_moment]}
     return await MLModel.get_motor_collection().count_documents(query)
 

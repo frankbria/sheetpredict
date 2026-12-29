@@ -64,13 +64,17 @@ async def _dataset_and_version_bytes(user_id: str) -> int:
 
 async def _locations(model, user_id: str) -> list[tuple[str, int]]:
     """(s3_url, file_size) of the tenant's rows; a row with no size counts as nothing."""
-    cursor = model.get_motor_collection().find({"user_id": user_id}, {"s3_url": 1, "file_size": 1})
+    cursor = model.get_motor_collection().find(
+        {"user_id": user_id}, {"s3_url": 1, "file_size": 1}
+    )
     return [(row.get("s3_url"), row.get("file_size") or 0) async for row in cursor]
 
 
 async def stored_bytes(user_id: str) -> int:
     """Bytes this tenant holds: datasets, their versions, and model artifacts."""
-    return await _dataset_and_version_bytes(user_id) + await _sum(MLModel, "model_size", user_id)
+    return await _dataset_and_version_bytes(user_id) + await _sum(
+        MLModel, "model_size", user_id
+    )
 
 
 async def enforce_storage_ceiling(user_id: str, incoming_bytes: int) -> None:
