@@ -145,6 +145,7 @@ extend-select = ["I", "UP", "T20"]
 "app/health_probe.py" = ["T20"]
 # Same reason: the scheduled Stripe reconciliation is a CLI run in the container (#606).
 "app/billing/reconcile_subscriptions.py" = ["T20"]
+"app/billing/academic_recheck.py" = ["T20"]
 "tests/**" = ["T20"]
 
 [tool.mypy]

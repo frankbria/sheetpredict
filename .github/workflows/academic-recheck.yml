@@ -1,0 +1,161 @@
+name: Academic Re-check
+
+# The Academic plan is re-checked 12 months after a tenant qualified (owner's rules,
+# 2026-12-29): a notice 30 days before, a reminder 7 days before, renewal by
+# signing in with the university Google account, and at 12 months a move to Pro
+# from the next bill for Workspace accounts only (everyone else goes to support by
+# hand). Nobody moves unless the notice went out at least 30 days earlier.
+#
+# This runs `python -m app.billing.academic_recheck --apply` INSIDE the staging
+# backend container once a day. The module acts only where the container has
+# ACADEMIC_RECHECK_ENABLED=true; otherwise `--apply` is a dry run that prints what
+# it would do. Its output is counts only, because a failure is reported on a
+# public issue. Exit 1 (an action failed: a notice the provider did not take, a
+# Stripe switch refused or a moved-to-Pro email not sent, both retried by the
+# next run), 2 (a missing setting) or 3 (it did not finish) fails the run and
+# opens (or comments on) a tracking issue; a later clean run closes it.
+#
+# Same network path and Development-environment secrets as
+# subscription-reconcile.yml; a missing secret fails the run.
+
+on:
+  schedule:
+    # Daily, an hour after the reconciliation, so a tier it repaired is current.
+    - cron: '41 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: academic-recheck
+  cancel-in-progress: false
+
+jobs:
+  recheck:
+    name: Re-check Academic subscriptions
+    runs-on: ubuntu-latest
+    if: github.repository == 'frankbria/sheetpredict'
+    environment: Development
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check deploy secrets are configured
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          HOST: ${{ secrets.HOST }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+        run: |
+          missing=()
+          [ -n "$SSH_KEY" ]            || missing+=("SSH_KEY")
+          [ -n "$HOST" ]               || missing+=("HOST")
+          [ -n "$SSH_KNOWN_HOSTS" ]    || missing+=("SSH_KNOWN_HOSTS")
+          [ -n "$TS_OAUTH_CLIENT_ID" ] || missing+=("TS_OAUTH_CLIENT_ID")
+          [ -n "$TS_OAUTH_SECRET" ]    || missing+=("TS_OAUTH_SECRET")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Deploy secrets not set (${missing[*]}): nothing re-checked. See .github/workflows/deploy.yml header."
+            exit 1
+          fi
+
+      - name: Connect to Tailscale
+        timeout-minutes: 2
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Configure SSH
+        timeout-minutes: 1
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/staging_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" >> ~/.ssh/known_hosts
+
+      - name: Re-check Academic subscriptions in the backend container
+        id: recheck
+        timeout-minutes: 8
+        env:
+          HOST: ${{ secrets.HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER || 'root' }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '/opt/narrative-modeling-app/staging' }}
+        run: |
+          # The exit code is the verdict; stdout is the counts. The container's
+          # stderr stays on the box: a traceback can quote a connection string,
+          # and the report step quotes stderr in a public issue.
+          status=0
+          scripts/deploy/on_box.sh > /tmp/recheck.txt 2> /tmp/recheck.err <<'REMOTE' || status=$?
+          cd "$DEPLOY_PATH"
+          scripts/deploy/compose.sh exec -T backend sh -c 'python -m app.billing.academic_recheck --apply 2>/dev/null'
+          REMOTE
+          # Counts or it did not run: an exec that never started the module can
+          # exit 0 having printed nothing.
+          if [ "$status" -le 1 ] && ! grep -q '^academic subscriptions: ' /tmp/recheck.txt; then
+            echo "no counts were printed: the re-check did not run" >> /tmp/recheck.txt
+            status=4
+          fi
+          echo "$status" > /tmp/recheck.status
+          cat /tmp/recheck.txt
+          {
+            echo "## Academic re-check (exit $status)"
+            echo
+            echo '```'
+            cat /tmp/recheck.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Report the failure on an issue
+        if: failure() || cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HOST: ${{ secrets.HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER || 'root' }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '/opt/narrative-modeling-app/staging' }}
+        run: |
+          title='[P2] [billing] Academic re-check is failing'
+          status=$(cat /tmp/recheck.status 2>/dev/null || echo "not run")
+          case "$status" in
+            1) verdict="Exit status 1: at least one action failed (see the \`failed …\` counts). A notice or reminder the mail provider did not take is not recorded and is tried again on the next run, so nobody moves early. A move to Pro Stripe refused is tried again too. A move whose switch or customer email failed stays owed and every run retries it (\`owed move to Pro\` counts it); if it is still failing near the customer's next bill, check the mail provider and Stripe.";;
+            2) verdict="Exit status 2: the backend container is missing a setting the re-check needs, named in the output (\`missing settings: …\`).";;
+            3) verdict="Exit status 3: the re-check did not finish. The output names the exception class (a database the container could not reach is the usual one).";;
+            4) verdict="Exit status 4: the command printed no counts, so the re-check did not run in the container. Its error output stays on the box: run the command there by hand to read it.";;
+            255) verdict="Exit status 255: ssh could not reach the box or sign in to it.";;
+            137) verdict="Exit status 137: the process was SIGKILLed, so the backend container restarted under it.";;
+            "not run") verdict="The re-check did not run to the end: an earlier step (deploy secrets, tailnet or ssh) failed, or the job timed out; see the run log.";;
+            *) verdict="Exit status $status.";;
+          esac
+          counts=$(cat /tmp/recheck.txt 2>/dev/null || true); [ -n "$counts" ] || counts='(nothing was printed)'
+          stderr=$(tail -n 20 /tmp/recheck.err 2>/dev/null || true); [ -n "$stderr" ] || stderr='(empty)'
+          # shellcheck disable=SC2016 # the backticks are literal markdown fences
+          body=$(printf 'Run: %s\n\n%s\n\n## Output\n```\n%s\n```\n\n<details><summary>stderr (last 20 lines)</summary>\n\n```\n%s\n```\n</details>\n' \
+            "$RUN_URL" "$verdict" "$counts" "$stderr")
+          printf '%s' "$body" | scripts/ci/file_alert.sh "$title" 'Academic re-check is failing'
+
+      - name: Close a recovered alert
+        if: steps.recheck.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          search='"Academic re-check is failing" in:title'
+          for n in $(gh issue list --state open --search "$search" --json number --jq '.[].number'); do
+            gh issue close "$n" --comment "Recovered: the Academic re-check ran clean in $RUN_URL"
+          done
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/staging_key

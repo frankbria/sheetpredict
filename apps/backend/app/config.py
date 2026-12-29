@@ -420,6 +420,12 @@ class Settings(BaseModel):
     ACADEMIC_CHECKOUT_ENABLED: bool = (
         os.getenv("ACADEMIC_CHECKOUT_ENABLED", "false").strip().lower() == "true"
     )
+    # The Academic 12-month re-check (`app/billing/academic_recheck.py`) sends
+    # notices, moves Workspace accounts to Pro and hands the rest to support only
+    # where this is "true". Off, `--apply` runs as a dry run that changes nothing.
+    ACADEMIC_RECHECK_ENABLED: bool = (
+        os.getenv("ACADEMIC_RECHECK_ENABLED", "false").strip().lower() == "true"
+    )
 
     # CORS settings
     @property

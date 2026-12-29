@@ -220,6 +220,34 @@ class Subscription(Document):
     academic_subscription_id: str | None = Field(
         None, description="The Stripe subscription the Academic stamp was made for"
     )
+    # Progress of the 12-month re-check (`app/billing/academic_recheck.py`), cleared
+    # with the stamp. A move to Pro needs `academic_notice_sent_at` at least 30 days
+    # before it.
+    academic_notice_sent_at: datetime | None = Field(
+        None, description="When the 30-day re-check notice was sent"
+    )
+    academic_reminder_sent_at: datetime | None = Field(
+        None, description="When the 7-day re-check reminder was sent"
+    )
+    academic_handled_at: datetime | None = Field(
+        None,
+        description="When the re-check moved the account to Pro or handed it to support",
+    )
+    # An owed move to Pro (`academic_recheck.finish_move`). Not cleared with the
+    # Academic stamp: the move and its email outlive the row leaving Academic.
+    academic_pro_move_owed_at: datetime | None = Field(
+        None,
+        description="When the re-check recorded a move to Pro it has yet to finish",
+    )
+    academic_pro_move_due: datetime | None = Field(
+        None, description="The re-check date the owed move's email states"
+    )
+    academic_pro_move_subscription_id: str | None = Field(
+        None, description="The Stripe subscription the owed move to Pro is for"
+    )
+    academic_pro_move_switched_at: datetime | None = Field(
+        None, description="When Stripe made the owed move; only its email is left"
+    )
 
     # Written and cleared only by the reconciliation, with raw writes that leave
     # `updated_at` alone, so its race check on repairs is unaffected (#1228).

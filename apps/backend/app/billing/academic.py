@@ -75,6 +75,22 @@ _QUALIFICATION_FIELDS = (
     "academic_workspace",
     "academic_subscription_id",
 )
+#: The re-check's progress (`app/billing/academic_recheck.py`): cleared with the
+#: stamp, and cleared when a new subscription is stamped.
+_RECHECK_PROGRESS = (
+    "academic_notice_sent_at",
+    "academic_reminder_sent_at",
+    "academic_handled_at",
+)
+#: An owed move to Pro (`academic_recheck.finish_move`). Kept when the row leaves
+#: Academic, so the move's email still goes out, but cleared by a new stamp: a
+#: move recorded for an earlier qualification must never act on this one.
+_OWED_MOVE = (
+    "academic_pro_move_owed_at",
+    "academic_pro_move_due",
+    "academic_pro_move_subscription_id",
+    "academic_pro_move_switched_at",
+)
 
 
 async def _verified_account(user_id: str) -> dict[str, Any]:
@@ -139,7 +155,10 @@ async def record_academic_qualification(user_id: str) -> None:
                         **literal,
                         "academic_subscription_id": "$stripe_subscription_id",
                     }
-                }
+                },
+                # A new qualification starts its re-check afresh: progress or an
+                # owed move left by an earlier one must not act on this one.
+                {"$unset": [*_RECHECK_PROGRESS, *_OWED_MOVE]},
             ],
         )
     except Exception:
@@ -151,7 +170,7 @@ async def forget_academic_qualification(user_id: str) -> None:
     try:
         await Subscription.get_motor_collection().update_one(
             {"user_id": user_id, **_OFF_ACADEMIC},
-            {"$unset": dict.fromkeys(_QUALIFICATION_FIELDS, "")},
+            {"$unset": dict.fromkeys(_QUALIFICATION_FIELDS + _RECHECK_PROGRESS, "")},
         )
     except Exception:
         logger.error("Failed to clear the Academic qualification", exc_info=True)
