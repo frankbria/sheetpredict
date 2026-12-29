@@ -45,8 +45,10 @@ router = APIRouter()
 def tier_for_price(price_id: str | None) -> PlanTier:
     """Map a Stripe price id onto a tier.
 
-    Falls back to PRO rather than ENTERPRISE for an unrecognised price: guessing
-    high hands out the most expensive entitlements to a misconfiguration.
+    Every price in `stripe_client.PRICE_SETTINGS` is recognised, the yearly PRO price
+    included. Falls back to PRO rather than TEAM or ENTERPRISE for an unrecognised
+    price: guessing high hands out the most expensive entitlements to a
+    misconfiguration.
 
     Never returns None, which is why callers on the UPDATE path must decide for
     themselves whether a missing price means "PRO" or "leave it alone".
@@ -54,10 +56,8 @@ def tier_for_price(price_id: str | None) -> PlanTier:
     if not price_id:
         return PlanTier.PRO
 
-    for tier, configured in (
-        (PlanTier.ENTERPRISE, stripe_client.setting("STRIPE_PRICE_ENTERPRISE")),
-        (PlanTier.PRO, stripe_client.setting("STRIPE_PRICE_PRO")),
-    ):
+    for (tier, _interval), name in stripe_client.PRICE_SETTINGS.items():
+        configured = stripe_client.setting(name)
         if configured and configured == price_id:
             return tier
     return PlanTier.PRO

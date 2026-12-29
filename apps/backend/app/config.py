@@ -410,6 +410,9 @@ class Settings(BaseModel):
     # Stripe price -> tier. Read through Settings like the keys above rather than
     # os.getenv at the call site, so every billing knob is visible in one place.
     STRIPE_PRICE_PRO: str | None = os.getenv("STRIPE_PRICE_PRO")
+    STRIPE_PRICE_PRO_ANNUAL: str | None = os.getenv("STRIPE_PRICE_PRO_ANNUAL")
+    STRIPE_PRICE_ACADEMIC: str | None = os.getenv("STRIPE_PRICE_ACADEMIC")
+    STRIPE_PRICE_TEAM: str | None = os.getenv("STRIPE_PRICE_TEAM")
     STRIPE_PRICE_ENTERPRISE: str | None = os.getenv("STRIPE_PRICE_ENTERPRISE")
 
     # CORS settings

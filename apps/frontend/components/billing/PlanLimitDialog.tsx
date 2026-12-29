@@ -5,7 +5,7 @@
  * layout; opens whenever `apiError()` parses a `quota_exceeded` 402 anywhere
  * (upload, training, prediction, every ai_calls surface) and says, in plain
  * words, which limit was hit, how much of it was used, when it resets, and the
- * one action that lifts it: Upgrade (FREE), Contact us (PRO), or nothing
+ * one action that lifts it: Upgrade (FREE to Pro; PRO and ACADEMIC to Team), Contact us (TEAM), or nothing
  * (ENTERPRISE — only ai_calls is finite there, and it is the model-bill backstop).
  */
 import Link from 'next/link'
@@ -19,7 +19,7 @@ import {
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { planLimit, usePlanLimit } from '@/lib/billing/planLimit'
-import { metricWords, planFor, priceLabel, tierName } from '@/lib/billing/plans'
+import { metricWords, planFor, priceLabel, tierName, type PlanTier } from '@/lib/billing/plans'
 import { COMPANY } from '@/lib/legal/company'
 
 export function resetDate(iso: string | null): string | null {
@@ -69,7 +69,7 @@ export function PlanLimitDialog() {
           {error.upgrade_available && error.tier !== 'enterprise' ? (
             <Button asChild>
               <Link href="/settings/billing" onClick={planLimit.dismiss}>
-                Upgrade to Pro · {priceLabel(planFor('pro'))}
+                {upgradeLabel(error.tier)}
               </Link>
             </Button>
           ) : error.tier !== 'enterprise' ? (
@@ -84,5 +84,12 @@ export function PlanLimitDialog() {
     </Dialog>
   )
 }
+
+/** The self-serve plan that lifts a limit from each tier the backend offers an upgrade on. */
+const UPGRADE_TARGET: Record<string, PlanTier> = { free: 'pro', pro: 'team', academic: 'team' }
+
+/** "Upgrade to Pro · $29 / month"; an unexpected tier falls back to Pro. */
+export const upgradeLabel = (tier: string | null) =>
+  `Upgrade to ${tierName(UPGRADE_TARGET[tier ?? ''] ?? 'pro')} · ${priceLabel(planFor(UPGRADE_TARGET[tier ?? ''] ?? 'pro'))}`
 
 export default PlanLimitDialog

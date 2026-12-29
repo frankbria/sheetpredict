@@ -74,6 +74,22 @@ class TestPriceTierMapping:
 
         assert tier_for_price("price_pro") == PlanTier.PRO
 
+    @pytest.mark.parametrize(
+        ("setting", "tier"),
+        [
+            ("STRIPE_PRICE_PRO_ANNUAL", PlanTier.PRO),
+            ("STRIPE_PRICE_ACADEMIC", PlanTier.ACADEMIC),
+            ("STRIPE_PRICE_TEAM", PlanTier.TEAM),
+        ],
+    )
+    def test_every_plan_price_maps_to_its_tier(self, monkeypatch, setting, tier):
+        """Pro billed yearly is still Pro; Academic and Team grant their own tier."""
+        from app.api.routes.billing_webhook import tier_for_price
+
+        monkeypatch.setattr(_settings, setting, "price_x")
+
+        assert tier_for_price("price_x") == tier
+
     def test_an_unrecognised_price_falls_back_to_pro_not_enterprise(self, monkeypatch):
         from app.api.routes.billing_webhook import tier_for_price
 

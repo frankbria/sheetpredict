@@ -162,3 +162,55 @@ now sends. The output budgets in the table (300–2 500) are unchanged. The stag
 health probe (`openai_models`) fails when the configured model or its fallback is
 missing or due to shut down within 90 days, so the next retirement opens the
 staging alert with three months to spare.
+
+## Amendment, 2026-12-29: launch prices and plans
+
+The owner set the launch prices. This table supersedes the decision table above,
+which stays as the record of what it replaced. The tests read the **last** table
+headed `| Tier | Price | …` in this file (`tests/adr_table.py`).
+
+| Tier | Price | training_runs | predictions | uploads | ai_calls | storage |
+|---|---|---|---|---|---|---|
+| FREE | $0 | 5 | 1 000 | 10 | 30 | 500 MB |
+| PRO | $29 / month or $249 / year | 50 | 25 000 | 100 | 300 | 10 GB |
+| ACADEMIC | $8 / month | 25 | 25 000 | 100 | 300 | 10 GB |
+| TEAM | $99 / month | 250 | 250 000 | 500 | 1 000 | 50 GB |
+| ENTERPRISE | contact us | unlimited | unlimited | unlimited | 5 000 | unlimited |
+
+- **PRO** is cheaper with lower quotas than the $49 plan it replaces. It is the only
+  plan also sold yearly.
+- **ACADEMIC** has PRO's quotas with half the training runs. It is sold only to a
+  verified university account. Until university sign-in exists, `POST /billing/checkout`
+  refuses it with 403 and the pricing page says "Available soon".
+- **TEAM** is one login with higher quotas. The page says plainly that multiple users
+  on one account come later.
+- **Storage** is now capped on every paid tier, so the bucket cannot grow without bound
+  (`PlanLimits.storage_bytes`, `PLAN_<TIER>_STORAGE_BYTES`). The cap is checked at
+  upload; data already stored is never deleted when a cap is lowered.
+- **Training ceilings:** ACADEMIC and TEAM use PRO's `TrainingCeilings`.
+
+**Prices in Stripe.** Each sellable plan's price id is an env variable, mapped in one
+table (`stripe_client.PRICE_SETTINGS`) that checkout and the webhook both read:
+
+| Plan | Interval | Variable |
+|---|---|---|
+| PRO | month | `STRIPE_PRICE_PRO` (required) |
+| PRO | year | `STRIPE_PRICE_PRO_ANNUAL` |
+| ACADEMIC | month | `STRIPE_PRICE_ACADEMIC` |
+| TEAM | month | `STRIPE_PRICE_TEAM` |
+| ENTERPRISE | month | `STRIPE_PRICE_ENTERPRISE` (sales-led) |
+
+The optional prices may be added later. While one is unset:
+- checkout for that plan answers 503, and the startup log names it;
+- the daily reconciliation leaves every tier alone, because an unmatched price would
+  resolve to PRO.
+
+**Worst-case variable cost per tenant-month** at these limits, on gpt-6-luna:
+- **AI:** cents (see the 2026-12-28 amendment).
+- **Training capacity** dominates every tier.
+- **PRO:** about $5.50.
+- **ACADEMIC:** about $3.50.
+- **TEAM:** about $28.
+- **Storage:** S3 at the cap is under $0.50 for PRO and ACADEMIC and about $2.30 for
+  TEAM, counting 30 days of deleted versions.
+- FREE's ≈ $5 acquisition budget (AC6) is unchanged.

@@ -22,6 +22,18 @@ from app.utils.datetime import as_utc
 pytestmark = pytest.mark.asyncio
 
 
+def _price_every_plan(monkeypatch) -> None:
+    """Every plan in `stripe_client.PRICE_SETTINGS` priced, as tier repair needs."""
+    for name, value in {
+        "STRIPE_PRICE_PRO": "price_pro",
+        "STRIPE_PRICE_PRO_ANNUAL": "price_pro_year",
+        "STRIPE_PRICE_ACADEMIC": "price_acad",
+        "STRIPE_PRICE_TEAM": "price_team",
+        "STRIPE_PRICE_ENTERPRISE": "price_ent",
+    }.items():
+        monkeypatch.setattr(_settings, name, value)
+
+
 def _load_reconcile():
     return reconcile_subscriptions.reconcile
 
@@ -104,8 +116,7 @@ class TestReconcile:
         that compared only status and period end would report "everything matches"
         while an ENTERPRISE customer was enforced as PRO."""
         reconcile = _load_reconcile()
-        monkeypatch.setattr(_settings, "STRIPE_PRICE_PRO", "price_pro")
-        monkeypatch.setattr(_settings, "STRIPE_PRICE_ENTERPRISE", "price_ent")
+        _price_every_plan(monkeypatch)
         period_end = (datetime.now(UTC) + timedelta(days=30)).replace(microsecond=0)
         await _seed("u-upgrade", plan_tier=PlanTier.PRO, current_period_end=period_end)
 
@@ -122,6 +133,31 @@ class TestReconcile:
         assert sub is not None
         assert sub.plan_tier == PlanTier.ENTERPRISE
         assert sub.effective_tier == PlanTier.ENTERPRISE
+
+    @pytest.mark.parametrize(
+        "unset", ["STRIPE_PRICE_PRO_ANNUAL", "STRIPE_PRICE_ACADEMIC", "STRIPE_PRICE_TEAM"]
+    )
+    async def test_one_unpriced_plan_leaves_every_tier_alone(
+        self, setup_database, monkeypatch, unset
+    ):
+        """An ACADEMIC customer whose price is not configured would resolve to PRO
+        (the fallback) and `--apply` would move them there: with any plan's price
+        unset, tiers are left alone."""
+        reconcile = _load_reconcile()
+        _price_every_plan(monkeypatch)
+        monkeypatch.setattr(_settings, unset, "")
+        period_end = (datetime.now(UTC) + timedelta(days=30)).replace(microsecond=0)
+        await _seed("u-academic", plan_tier=PlanTier.ACADEMIC, current_period_end=period_end)
+
+        await reconcile(
+            _collection(),
+            _answering(_remote("active", int(period_end.timestamp()), price="price_acad")),
+            apply=True,
+        )
+
+        sub = await Subscription.find_one(Subscription.user_id == "u-academic")
+        assert sub is not None
+        assert sub.plan_tier == PlanTier.ACADEMIC
 
     async def test_unconfigured_prices_never_rewrite_the_tier(
         self, setup_database, monkeypatch

@@ -47,11 +47,21 @@ describe('PlanLimitDialog', () => {
     expect(screen.queryByRole('link', { name: /contact us/i })).toBeNull()
   })
 
-  it('PRO: offers the Enterprise contact link instead of an upgrade', () => {
+  it.each(['pro', 'academic'])('%s: offers Team with its price, not Pro', (tier) => {
     render(<PlanLimitDialog />)
-    show({ tier: 'pro', limit: 100, used: 100, upgrade_available: false })
+    show({ tier, limit: 50, used: 50, upgrade_available: true })
 
-    expect(screen.getByRole('dialog')).toHaveTextContent("Pro plan's training runs limit")
+    const upgrade = screen.getByRole('link', { name: /upgrade to team/i })
+    expect(upgrade).toHaveAttribute('href', '/settings/billing')
+    expect(upgrade).toHaveTextContent(priceLabel(planFor('team')))
+    expect(screen.queryByRole('link', { name: /upgrade to pro/i })).toBeNull()
+  })
+
+  it('TEAM: offers the Enterprise contact link instead of an upgrade', () => {
+    render(<PlanLimitDialog />)
+    show({ tier: 'team', limit: 100, used: 100, upgrade_available: false })
+
+    expect(screen.getByRole('dialog')).toHaveTextContent("Team / API plan's training runs limit")
     expect(screen.getByTestId('plan-limit-usage')).toHaveTextContent('100 of 100')
     const contact = screen.getByRole('link', { name: /contact us/i })
     expect(contact.getAttribute('href')).toBe(`mailto:${COMPANY.supportEmail}?subject=Enterprise%20plan`)

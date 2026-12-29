@@ -27,10 +27,9 @@ ceiling — the check is at upload.
 from fastapi import HTTPException, status
 
 from app.billing import metering
-from app.billing.plans import UNLIMITED, limits_for
+from app.billing.plans import UNLIMITED, limits_for, upgrade_available
 from app.middleware.metrics import quota_denials
 from app.models.ml_model import MLModel
-from app.models.subscription import PlanTier
 from app.models.user_data import UserData
 from app.models.version import DatasetVersion
 from app.services import product_events
@@ -105,6 +104,6 @@ async def enforce_storage_ceiling(user_id: str, incoming_bytes: int) -> None:
                 f"included in the {tier.value} plan. Delete datasets or models you no "
                 "longer need, or upgrade."
             ),
-            "upgrade_available": tier == PlanTier.FREE,
+            "upgrade_available": upgrade_available(tier),
         },
     )

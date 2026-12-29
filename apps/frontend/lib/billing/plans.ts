@@ -15,7 +15,10 @@
  */
 import data from './plans.json'
 
-export type PlanTier = 'free' | 'pro' | 'enterprise'
+export type PlanTier = 'free' | 'pro' | 'academic' | 'team' | 'enterprise'
+
+/** How often a subscription renews. Only Pro has a yearly price (ADR-003). */
+export type BillingInterval = 'month' | 'year'
 
 /** `-1` means no ceiling — the sentinel `plans.py` and `/billing/status` use. */
 export const UNLIMITED = -1
@@ -34,7 +37,13 @@ export interface Plan {
   name: string
   /** `null` is sales-led: no published price (ADR-003 AC3). */
   price_usd_per_month: number | null
+  /** The yearly price, for a tier sold yearly too; `null` when it is monthly only. */
+  price_usd_per_year: number | null
   limits: Record<Metric, number>
+  /** Storage for datasets and models, in MB; `-1` is unlimited. */
+  storage_mb: number
+  /** A plain-words condition of the tier (who it is for, what is not there yet). */
+  note: string | null
 }
 
 export const PLANS: readonly Plan[] = data.tiers as Plan[]
@@ -53,8 +62,19 @@ export function priceLabel(plan: Plan): string {
   return plan.price_usd_per_month === 0 ? '$0' : `$${plan.price_usd_per_month} / month`
 }
 
+/** The yearly price ("$249 / year"), or `null` for a tier sold monthly only. */
+export function annualPriceLabel(plan: Plan): string | null {
+  return plan.price_usd_per_year === null ? null : `$${plan.price_usd_per_year} / year`
+}
+
 export function limitLabel(limit: number): string {
   return limit === UNLIMITED ? 'Unlimited' : limit.toLocaleString('en-US')
+}
+
+/** Storage in the unit people read: "500 MB", "10 GB", "Unlimited". */
+export function storageLabel(mb: number): string {
+  if (mb === UNLIMITED) return 'Unlimited'
+  return mb >= 1024 ? `${(mb / 1024).toLocaleString('en-US')} GB` : `${mb.toLocaleString('en-US')} MB`
 }
 
 /** Limits that are not per-period quotas, so not on the pricing table (#768). */

@@ -4,11 +4,11 @@ import { PERIOD, PLANS, limitLabel, priceLabel } from '@/lib/billing/plans'
 export function PricingSummary() {
   const plans = PLANS
   return (
-    <section aria-labelledby="pricing-heading" className="space-y-4">
+    <section aria-labelledby="pricing-heading" className="@container space-y-4">
       <h2 id="pricing-heading" className="text-2xl font-semibold text-foreground">
         Pricing
       </h2>
-      <ul className="grid gap-4 md:grid-cols-3">
+      <ul className="grid gap-4 @2xl:grid-cols-3 @5xl:grid-cols-5">
         {plans.map((plan) => (
           <li key={plan.tier} className="rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm">
             <h3 className="font-semibold">{plan.name}</h3>

@@ -32,9 +32,8 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.auth.nextauth_auth import get_current_user_id
 from app.billing import metering
-from app.billing.plans import limits_for
+from app.billing.plans import limits_for, upgrade_available
 from app.middleware.metrics import quota_denials
-from app.models.subscription import PlanTier
 from app.services import product_events
 
 logger = logging.getLogger(__name__)
@@ -117,7 +116,7 @@ async def reserve(
             ),
             # Only the free tier has somewhere to upgrade *to* from here; telling an
             # enterprise tenant to upgrade is noise.
-            "upgrade_available": tier == PlanTier.FREE,
+            "upgrade_available": upgrade_available(tier),
         },
     )
 

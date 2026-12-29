@@ -15,7 +15,7 @@ import logging
 from typing import Any, NoReturn
 
 from app.config import settings
-from app.models.subscription import Subscription
+from app.models.subscription import PlanTier, Subscription
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +141,40 @@ _CONSEQUENCES = {
     ),
     "STRIPE_PRICE_PRO": "the pro tier cannot be sold",
 }
+
+
+#: The env variable holding each sellable plan's Stripe price id, by tier and
+#: billing interval. One table so checkout (which price to charge) and the webhook
+#: (which tier a price grants) cannot disagree. Only PRO has a yearly price.
+PRICE_SETTINGS: dict[tuple[PlanTier, str], str] = {
+    (PlanTier.PRO, "month"): "STRIPE_PRICE_PRO",
+    (PlanTier.PRO, "year"): "STRIPE_PRICE_PRO_ANNUAL",
+    (PlanTier.ACADEMIC, "month"): "STRIPE_PRICE_ACADEMIC",
+    (PlanTier.TEAM, "month"): "STRIPE_PRICE_TEAM",
+    (PlanTier.ENTERPRISE, "month"): "STRIPE_PRICE_ENTERPRISE",
+}
+
+
+def price_for(tier: PlanTier, interval: str) -> str | None:
+    """The configured price id for a plan and interval, or None (unset or not sold)."""
+    name = PRICE_SETTINGS.get((tier, interval))
+    return (setting(name) or None) if name else None
+
+
+def unpriced_plans() -> list[str]:
+    """The optional plan prices left unset, for the startup log.
+
+    `STRIPE_PRICE_PRO` is required (above); the others may be added later, and until
+    they are, checkout for that plan answers 503. ENTERPRISE is sales-led, so its
+    price is never expected.
+    """
+    return [
+        name
+        for (tier, _), name in PRICE_SETTINGS.items()
+        if name not in _REQUIRED_SETTINGS
+        and tier != PlanTier.ENTERPRISE
+        and not setting(name)
+    ]
 
 
 def missing_configuration() -> list[str]:

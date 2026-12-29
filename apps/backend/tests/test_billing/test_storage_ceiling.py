@@ -50,9 +50,11 @@ async def _version(user_id: str, size: int, number: int = 1) -> None:
     ).insert()
 
 
-def test_free_is_capped_and_paid_tiers_are_not():
+def test_every_self_serve_tier_is_capped_and_enterprise_is_not():
     assert FREE_LIMIT == 500 * MB
-    assert PLAN_LIMITS[PlanTier.PRO].storage_bytes == -1
+    assert PLAN_LIMITS[PlanTier.PRO].storage_bytes == 10 * 1024 * MB
+    assert PLAN_LIMITS[PlanTier.ACADEMIC].storage_bytes == 10 * 1024 * MB
+    assert PLAN_LIMITS[PlanTier.TEAM].storage_bytes == 50 * 1024 * MB
     assert PLAN_LIMITS[PlanTier.ENTERPRISE].storage_bytes == -1
 
 

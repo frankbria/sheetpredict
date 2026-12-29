@@ -12,6 +12,7 @@ against — or read the usage of — someone else's account.
 """
 
 import logging
+from typing import Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -83,6 +84,9 @@ class CheckoutRequest(BaseModel):
     tier: PlanTier = Field(
         default=PlanTier.PRO, description="Tier to subscribe to"
     )
+    interval: Literal["month", "year"] = Field(
+        default="month", description="Billing interval; only Pro is sold yearly"
+    )
     success_url: str = Field(description="Where Stripe returns on success")
     cancel_url: str = Field(description="Where Stripe returns if abandoned")
 
@@ -109,19 +113,6 @@ class BillingStatus(BaseModel):
     refund_window_ends_at: str | None = Field(
         default=None, description="When the refund window closes (ISO 8601), or null if never paid"
     )
-
-
-def _price_for(tier: PlanTier) -> str | None:
-    """The configured price id for a tier, or None. Via `stripe_client.setting`
-    so a blank or padded env value answers the same way here as it does in the
-    startup report — see that function for what each one costs otherwise."""
-    name = {
-        PlanTier.PRO: "STRIPE_PRICE_PRO",
-        PlanTier.ENTERPRISE: "STRIPE_PRICE_ENTERPRISE",
-    }.get(tier)
-    if name is None:
-        return None
-    return stripe_client.setting(name) or None
 
 
 @router.get("/status", response_model=BillingStatus)
@@ -173,10 +164,23 @@ async def start_checkout(
             detail="the free tier does not require a subscription",
         )
 
+    if body.tier == PlanTier.ACADEMIC:
+        # Academic is sold only to verified university accounts, and verification
+        # (university sign-in) is not built yet: refused for everyone until it is.
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="the academic plan needs a verified university account",
+        )
+    if (body.tier, body.interval) not in stripe_client.PRICE_SETTINGS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"the {body.tier.value} plan is not sold {body.interval}ly",
+        )
+
     _assert_known_origin(body.success_url)
     _assert_known_origin(body.cancel_url)
 
-    price_id = _price_for(body.tier)
+    price_id = stripe_client.price_for(body.tier, body.interval)
     if not price_id:
         # A missing price is configuration, not a client error — the caller asked
         # for something perfectly valid that this deployment cannot sell.

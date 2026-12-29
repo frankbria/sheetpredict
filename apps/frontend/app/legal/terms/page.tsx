@@ -90,7 +90,7 @@ export default function TermsPage() {
       <section id="plans">
         <h2>5. Plans, quotas and billing</h2>
         <p>
-          Paid plans are billed monthly in advance through Stripe. Each plan carries usage quotas —
+          Paid plans are billed in advance through Stripe, monthly or, where a plan offers it, yearly. Each plan carries usage quotas —
           uploads, training runs and predictions — which are enforced in the product; a request that
           would exceed your quota is declined rather than charged as an overage. Prices and quotas
           may change with at least 30 days&rsquo; notice, taking effect at your next renewal.

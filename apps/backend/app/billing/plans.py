@@ -115,10 +115,12 @@ def _env_positive_int(name: str, default: int) -> int:
     return value
 
 
-#: Per-tier, per-period ceilings (ADR-003). FREE is sized to a ~$5/month worst-case
-#: acquisition budget, enough to load, summarise, engineer and train once end to
-#: end; PRO to a $49/month price at gpt-4 prices; ENTERPRISE is sales-led with the
-#: one finite ceiling that bounds the model invoice.
+#: Per-tier, per-period ceilings (ADR-003 and its 2026-12-29 amendment). FREE is
+#: sized to a ~$5/month worst-case acquisition budget, enough to load, summarise,
+#: engineer and train once end to end; PRO, ACADEMIC and TEAM to the launch prices
+#: ($29, $8, $99 a month); ENTERPRISE is sales-led with the one finite ceiling that
+#: bounds the model invoice.
+_GB = 1024 * 1024 * 1024
 PLAN_LIMITS: dict[PlanTier, PlanLimits] = {
     PlanTier.FREE: PlanLimits(
         training_runs=_env_int("PLAN_FREE_TRAINING_RUNS", 5),
@@ -129,11 +131,30 @@ PLAN_LIMITS: dict[PlanTier, PlanLimits] = {
         storage_bytes=_env_int("PLAN_FREE_STORAGE_BYTES", 500 * 1024 * 1024),
     ),
     PlanTier.PRO: PlanLimits(
-        training_runs=_env_int("PLAN_PRO_TRAINING_RUNS", 100),
-        predictions=_env_int("PLAN_PRO_PREDICTIONS", 100_000),
-        uploads=_env_int("PLAN_PRO_UPLOADS", 200),
-        ai_calls=_env_positive_int("PLAN_PRO_AI_CALLS", 400),
+        training_runs=_env_int("PLAN_PRO_TRAINING_RUNS", 50),
+        predictions=_env_int("PLAN_PRO_PREDICTIONS", 25_000),
+        uploads=_env_int("PLAN_PRO_UPLOADS", 100),
+        ai_calls=_env_positive_int("PLAN_PRO_AI_CALLS", 300),
         api_key_rate_limit=_env_positive_int("PLAN_PRO_API_KEY_RATE_LIMIT", 10_000),
+        storage_bytes=_env_int("PLAN_PRO_STORAGE_BYTES", 10 * _GB),
+    ),
+    PlanTier.ACADEMIC: PlanLimits(
+        training_runs=_env_int("PLAN_ACADEMIC_TRAINING_RUNS", 25),
+        predictions=_env_int("PLAN_ACADEMIC_PREDICTIONS", 25_000),
+        uploads=_env_int("PLAN_ACADEMIC_UPLOADS", 100),
+        ai_calls=_env_positive_int("PLAN_ACADEMIC_AI_CALLS", 300),
+        api_key_rate_limit=_env_positive_int(
+            "PLAN_ACADEMIC_API_KEY_RATE_LIMIT", 10_000
+        ),
+        storage_bytes=_env_int("PLAN_ACADEMIC_STORAGE_BYTES", 10 * _GB),
+    ),
+    PlanTier.TEAM: PlanLimits(
+        training_runs=_env_int("PLAN_TEAM_TRAINING_RUNS", 250),
+        predictions=_env_int("PLAN_TEAM_PREDICTIONS", 250_000),
+        uploads=_env_int("PLAN_TEAM_UPLOADS", 500),
+        ai_calls=_env_positive_int("PLAN_TEAM_AI_CALLS", 1_000),
+        api_key_rate_limit=_env_positive_int("PLAN_TEAM_API_KEY_RATE_LIMIT", 30_000),
+        storage_bytes=_env_int("PLAN_TEAM_STORAGE_BYTES", 50 * _GB),
     ),
     PlanTier.ENTERPRISE: PlanLimits(
         training_runs=_env_int("PLAN_ENTERPRISE_TRAINING_RUNS", UNLIMITED),
@@ -145,6 +166,17 @@ PLAN_LIMITS: dict[PlanTier, PlanLimits] = {
         ),
     ),
 }
+
+
+#: Tiers with a higher tier a customer can buy without talking to us: FREE, PRO and
+#: ACADEMIC can move to TEAM (or PRO). TEAM's only step up is ENTERPRISE, which is
+#: sales-led, so a 402 there does not offer an upgrade button.
+_SELF_SERVE_UPGRADE_FROM = frozenset({PlanTier.FREE, PlanTier.PRO, PlanTier.ACADEMIC})
+
+
+def upgrade_available(tier: PlanTier) -> bool:
+    """Whether a 402 at ``tier`` can point at a plan the customer can buy now."""
+    return tier in _SELF_SERVE_UPGRADE_FROM
 
 
 def limits_for(tier: PlanTier) -> PlanLimits:
@@ -186,6 +218,24 @@ TRAINING_CEILINGS: dict[PlanTier, TrainingCeilings] = {
         max_features=500,
     ),
     PlanTier.PRO: TrainingCeilings(
+        max_models=20,
+        cv_folds=10,
+        time_limit_seconds=3_600,
+        wall_clock_seconds=7_200,
+        tuning_trials=100,
+        tuning_time_budget_seconds=1_200,
+        max_features=2_000,
+    ),
+    PlanTier.ACADEMIC: TrainingCeilings(
+        max_models=20,
+        cv_folds=10,
+        time_limit_seconds=3_600,
+        wall_clock_seconds=7_200,
+        tuning_trials=100,
+        tuning_time_budget_seconds=1_200,
+        max_features=2_000,
+    ),
+    PlanTier.TEAM: TrainingCeilings(
         max_models=20,
         cv_folds=10,
         time_limit_seconds=3_600,
