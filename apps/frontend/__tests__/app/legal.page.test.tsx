@@ -100,6 +100,17 @@ describe('Privacy Policy', () => {
     expect(section.textContent).toMatch(/backup/i);
   });
 
+  it('says server logs roll over by size and promises no number of days (#1301)', () => {
+    // docker-compose.deploy.yml caps each container's log by size (json-file max-size x
+    // max-file), which cannot guarantee any age, so the policy must not name one.
+    render(<PrivacyPage />);
+    const section = screen.getByRole('heading', { name: /retention/i }).closest('section')!;
+    const logs = within(section).getByText(/server logs/i, { selector: 'strong' }).closest('li')!;
+    expect(logs.textContent).toMatch(/size-capped rolling files/);
+    expect(logs.textContent).toMatch(/older lines are overwritten/);
+    expect(logs.textContent).not.toMatch(/\d+\s*(days?|weeks?|months?)/i);
+  });
+
   it('is dated by its own latest change, not the Terms date (#1111, #494)', () => {
     const { container } = render(<PrivacyPage />);
     expect(container.textContent).toContain(`Effective ${COMPANY.privacyEffectiveDate}`);
