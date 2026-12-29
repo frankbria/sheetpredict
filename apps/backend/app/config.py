@@ -21,7 +21,7 @@ PRODUCTION_LIKE_ENVIRONMENTS = {"production", "prod", "staging", "live", "releas
 
 # The support mailbox the legal pages publish (apps/frontend/lib/legal/company.ts,
 # `supportEmail`); tests/test_api/test_onboarding_links.py holds the two equal.
-SUPPORT_EMAIL = "support@briaanalytics.com"
+SUPPORT_EMAIL = "support@sheetpredict.app"
 
 
 def environment_signals() -> list[str]:

@@ -31,11 +31,15 @@ export const COMPANY = {
   /** The PII proof point, word for word from docs/product/positioning.md section 4: the in-app upload routes scan for PII (#1110). */
   piiProof:
     'PII is scanned when you upload in the app',
-  /** The contracting party. */
-  legalEntity: 'Noatak Enterprises, LLC, dba Bria Strategy Group',
+  /**
+   * The contracting party. The site, the emails and the Stripe account all name
+   * this one business (#1297): a customer who sees another name on the receipt or
+   * the card statement is more likely to dispute the charge.
+   */
+  legalEntity: 'Noatak Enterprises, LLC, dba SheetPredict',
   governingLaw: 'State of Arizona, USA',
-  privacyEmail: 'privacy@briaanalytics.com',
-  supportEmail: 'support@briaanalytics.com',
+  privacyEmail: 'privacy@sheetpredict.app',
+  supportEmail: 'support@sheetpredict.app',
   /** Money-back window on a customer's first paid charge, in days. */
   refundWindowDays: 14,
   /**
@@ -45,8 +49,9 @@ export const COMPANY = {
    * honest ceiling rather than a round number.
    */
   backupHorizonDays: 35,
+  /** Last changed for the operator's name and contact addresses (#1297) and account closure (#1298). */
   effectiveDate: 'December 29, 2026',
-  /** Last changed, with the Terms, for account closure (#1298); before that, the campaign tags of public-page visit counts (#1211). */
+  /** Last changed, with the Terms, for the operator's name and addresses (#1297) and account closure (#1298); before that, the campaign tags of public-page visit counts (#1211). */
   privacyEffectiveDate: 'December 29, 2026',
 } as const
 
