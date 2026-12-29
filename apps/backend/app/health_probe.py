@@ -144,7 +144,9 @@ def _shutdown_date(response: httpx.Response) -> date | str | None:
         body = response.json()
     except ValueError:
         return "unreadable answer"
-    raw = body.get("shutdown_date") if isinstance(body, dict) else None
+    if not isinstance(body, dict) or "id" not in body or "shutdown_date" not in body:
+        return "unreadable answer"  # no model metadata is not "no shutdown"
+    raw = body["shutdown_date"]
     if raw in (None, ""):
         return None
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):

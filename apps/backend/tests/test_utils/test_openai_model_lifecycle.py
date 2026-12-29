@@ -11,6 +11,7 @@ import httpx
 import pytest
 from openai import BadRequestError, NotFoundError
 
+from app.utils import openai_client
 from app.utils.openai_client import (
     DEFAULT_OPENAI_FALLBACK_MODEL,
     DEFAULT_OPENAI_MODEL,
@@ -26,6 +27,14 @@ pytestmark = pytest.mark.unit
 #: might drift back to. Every entry shuts down on or before 2027-01-14
 #: (platform.openai.com/docs/deprecations, read 2026-12-28).
 RETIRED = {"gpt-4o-mini", "gpt-4o", "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano", "gpt-4", "gpt-4-turbo"}
+
+
+@pytest.fixture(autouse=True)
+def _forget_gone_models():
+    """`_GONE_MODELS` is per-process state; each test starts with none."""
+    openai_client._GONE_MODELS.clear()
+    yield
+    openai_client._GONE_MODELS.clear()
 
 
 def _api_error(cls, status: int, code: str):
@@ -75,11 +84,13 @@ def test_the_call_takes_the_reasoning_model_shape():
     assert "max_tokens" not in call
 
 
-def test_a_non_reasoning_override_is_sent_no_reasoning_parameter():
-    """An older OPENAI_MODEL left in a local .env would refuse reasoning_effort (400)."""
+@pytest.mark.parametrize("model", ["gpt-4o-mini", "gpt-5", "o3", "o4-mini", "gpt-5-chat-latest"])
+def test_a_model_outside_the_verified_family_is_sent_no_reasoning_parameter(model):
+    """Older gpt-5 and o-series models refuse reasoning_effort="none"; pre-reasoning
+    models refuse the parameter. Only gpt-6 was verified to take it (#1295 review)."""
     create = _Create()
 
-    create_completion(create, model="gpt-4o-mini", messages=[], temperature=0.4, max_output_tokens=600)
+    create_completion(create, model=model, messages=[], temperature=0.4, max_output_tokens=600)
 
     (call,) = create.calls
     assert "reasoning_effort" not in call
@@ -124,7 +135,18 @@ def test_a_missing_model_is_retried_once_on_the_fallback(monkeypatch, caplog):
 
     assert result == {"answered_by": DEFAULT_OPENAI_FALLBACK_MODEL}
     assert [c["model"] for c in create.calls] == ["retired", DEFAULT_OPENAI_FALLBACK_MODEL]
-    assert "retrying on" in caplog.text
+    assert "from now on" in caplog.text
+
+
+def test_after_a_missing_model_later_calls_go_straight_to_the_fallback(monkeypatch):
+    """One request per call after the first, so the timeout budget per breaker attempt holds."""
+    monkeypatch.setenv("OPENAI_FALLBACK_MODEL", "gpt-6.1-terra")
+    create = _Create({"retired": _api_error(NotFoundError, 404, "model_not_found")})
+
+    create_completion(create, model="retired", messages=[], temperature=0.7, max_output_tokens=10)
+    create_completion(create, model="retired", messages=[], temperature=0.7, max_output_tokens=10)
+
+    assert [c["model"] for c in create.calls] == ["retired", "gpt-6.1-terra", "gpt-6.1-terra"]
 
 
 def test_a_missing_fallback_raises_instead_of_looping(monkeypatch):

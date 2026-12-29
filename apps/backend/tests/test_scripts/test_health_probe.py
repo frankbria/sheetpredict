@@ -370,6 +370,10 @@ async def test_one_model_named_twice_is_asked_once(monkeypatch):
     "answer, expected",
     [
         (httpx.Response(200, text="<html>not json</html>"), "model-a: unreadable answer"),
+        (httpx.Response(200, json={}), "model-a: unreadable answer"),
+        (httpx.Response(200, json=None), "model-a: unreadable answer"),
+        (httpx.Response(200, json=[]), "model-a: unreadable answer"),
+        (httpx.Response(200, json={"id": "model-a"}), "model-a: unreadable answer"),
         (httpx.Response(200, json={"id": "model-a", "shutdown_date": "soon"}), "model-a: unreadable shutdown_date"),
     ],
 )

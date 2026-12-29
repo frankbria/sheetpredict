@@ -72,22 +72,31 @@ def openai_fallback_model() -> str:
     return (os.getenv("OPENAI_FALLBACK_MODEL") or "").strip() or DEFAULT_OPENAI_FALLBACK_MODEL
 
 
-#: Model families that take ``reasoning_effort``. Another model (an older
-#: ``OPENAI_MODEL`` override in a local ``.env``) is sent no reasoning parameter,
-#: which it would refuse with a 400.
-_REASONING_MODEL_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4")
+#: Model families verified (against the live API, 2026-12-28) to take
+#: ``reasoning_effort="none"`` with a ``temperature``. Any other model, such as an
+#: override in a local ``.env``, is sent no reasoning parameter: older gpt-5 and
+#: o-series models refuse ``"none"``, and pre-reasoning models refuse the parameter
+#: itself. An override must still accept ``temperature`` and
+#: ``max_completion_tokens`` (``.env.example``).
+_REASONING_NONE_PREFIXES = ("gpt-6",)
+
+#: Models OpenAI has answered ``model_not_found`` for in this process. A retired
+#: model does not come back, so later calls go straight to the fallback: each call
+#: then makes one request, and the timeout budget per breaker attempt (below)
+#: holds again after the first.
+_GONE_MODELS: set[str] = set()
 
 
 def _completion_params(model: str, temperature: float, max_output_tokens: int) -> dict[str, Any]:
     """The sampling parameters ``model`` accepts (#1295).
 
-    The gpt-5/6 and o-series models refuse ``max_tokens`` (``max_completion_tokens``,
-    which every current chat model accepts) and take ``temperature`` only with
+    The gpt-6 models refuse ``max_tokens`` (``max_completion_tokens``, which every
+    current chat model accepts) and take ``temperature`` only with
     ``reasoning_effort="none"``, which also keeps latency and the token budget what
     the call sites were sized for.
     """
     params: dict[str, Any] = {"temperature": temperature, "max_completion_tokens": max_output_tokens}
-    if model.startswith(_REASONING_MODEL_PREFIXES):
+    if model.startswith(_REASONING_NONE_PREFIXES):
         params["reasoning_effort"] = "none"
     return params
 
@@ -111,17 +120,20 @@ def create_completion(
 
     The caller keeps the bound ``create`` in its own breaker-guarded function, so
     the AI ceiling still sees every call (``test_ai_ceiling.py``). After a shutdown
-    every call pays one extra 404 round-trip until ``OPENAI_MODEL`` moves; the staging
-    probe's ``openai_models`` check alerts on exactly that state. Synchronous: run it
-    with ``asyncio.to_thread``.
+    only the first call in a process pays the extra 404 round-trip; the staging
+    probe's ``openai_models`` check alerts on that state. Synchronous: run it with
+    ``asyncio.to_thread``.
     """
+    fallback = openai_fallback_model()
+    if model in _GONE_MODELS and fallback != model:
+        model = fallback
     try:
         return create(model=model, **_completion_params(model, temperature, max_output_tokens), **kwargs)
     except NotFoundError as error:
-        fallback = openai_fallback_model()
         if fallback == model or not _model_is_gone(error):
             raise
-        logger.warning("OpenAI model %s was not found; retrying on %s", model, fallback)
+        _GONE_MODELS.add(model)
+        logger.warning("OpenAI model %s was not found; using %s from now on", model, fallback)
         return create(
             model=fallback, **_completion_params(fallback, temperature, max_output_tokens), **kwargs
         )
