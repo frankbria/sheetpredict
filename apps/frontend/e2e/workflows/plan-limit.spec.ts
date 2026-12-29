@@ -65,11 +65,11 @@ test.describe('plan-limit dialog (#767)', () => {
       // The numbers are the backend's: used has reached the ceiling.
       await expect(page.getByTestId('plan-limit-usage')).toHaveText(`${ceiling} of ${ceiling}`);
       await expect(dialog).toContainText(/resets on/);
-      // PRO has no upgrade; the action is the Enterprise contact link.
-      const contact = dialog.getByRole('link', { name: /contact us/i });
-      await expect(contact).toBeVisible();
-      expect(await contact.getAttribute('href')).toMatch(/^mailto:/);
-      await expect(dialog.getByRole('link', { name: /upgrade/i })).toHaveCount(0);
+      // PRO's next self-serve plan is Team (ADR-003, 2026-12-29): the action links to billing.
+      const upgrade = dialog.getByRole('link', { name: /upgrade to team/i });
+      await expect(upgrade).toBeVisible();
+      expect(await upgrade.getAttribute('href')).toBe('/settings/billing');
+      await expect(dialog.getByRole('link', { name: /contact us/i })).toHaveCount(0);
 
       // The inline error stays informative too — the backend's own sentence.
       await expect(page.getByTestId('upload-error-message')).toContainText(/used all/i);
