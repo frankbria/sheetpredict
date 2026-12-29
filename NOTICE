@@ -15,4 +15,9 @@ to it ("Source" in the footer) and the API's GET / names it.
 
 Releases published between 2026-10-16 and 2026-12-28 were licensed under the
 Apache License, Version 2.0, and stay so for anyone who took them then.
+Third-party data: apps/backend/app/billing/university_domains.txt is built from
+the university domains list (https://github.com/Hipo/university-domains-list),
+Copyright (c) 2014-2025 Hipo, used under the MIT License, whose text is in that
+file's header.
+
 Source: https://github.com/frankbria/sheetpredict
