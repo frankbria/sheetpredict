@@ -13,7 +13,7 @@ from openai import OpenAI, OpenAIError
 from pydantic import BaseModel, Field, model_validator
 
 from app.utils.circuit_breaker import with_circuit_breaker
-from app.utils.openai_client import build_openai_client, openai_model
+from app.utils.openai_client import build_openai_client, create_completion, openai_model
 
 logger = logging.getLogger(__name__)
 
@@ -81,8 +81,9 @@ class AIChatService:
         if self.client is None:
             return None
         response = await asyncio.to_thread(
+            create_completion,
             cast(Any, self.client).chat.completions.create,
-            model=self.model, messages=self.messages_for(request), temperature=0.7, max_tokens=1000,
+            model=self.model, messages=self.messages_for(request), temperature=0.7, max_output_tokens=1000,
         )
         return response.choices[0].message.content or ""
 
