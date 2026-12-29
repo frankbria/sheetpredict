@@ -16,28 +16,9 @@ const nextConfig = {
         : false,
   },
 
-  // Security headers
-  async headers() {
-    return [
-      {
-        source: '/(.*)',
-        headers: [
-          {
-            key: 'X-Frame-Options',
-            value: 'DENY',
-          },
-          {
-            key: 'X-Content-Type-Options',
-            value: 'nosniff',
-          },
-          {
-            key: 'Referrer-Policy',
-            value: 'strict-origin-when-cross-origin',
-          },
-        ],
-      },
-    ];
-  },
+  // No `X-Powered-By: Next.js` (#1299). Security headers are set at the nginx
+  // edge only (nginx-staging.conf), so a response never carries two values.
+  poweredByHeader: false,
 };
 
 // Browser source maps go to Sentry and are then deleted, so stack traces read as source
