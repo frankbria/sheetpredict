@@ -28,7 +28,7 @@ EXPECTED_HEADERS = {
     "X-Content-Type-Options",
     "Referrer-Policy",
     "Permissions-Policy",
-    "Content-Security-Policy-Report-Only",
+    "Content-Security-Policy",
     "X-Robots-Tag",
 }
 
@@ -49,7 +49,7 @@ def _headers(block: str) -> dict[str, list[str]]:
 
 
 def _policy() -> dict[str, list[str]]:
-    (value,) = _headers(_https_block())["Content-Security-Policy-Report-Only"]
+    (value,) = _headers(_https_block())["Content-Security-Policy"]
     directives = (d.split() for d in value.split(";") if d.strip())
     return {d[0]: d[1:] for d in directives}
 
@@ -99,3 +99,10 @@ def test_the_frontend_sets_no_security_headers_of_its_own():
     assert "poweredByHeader: false" in text
     for name in EXPECTED_HEADERS:
         assert name not in text, f"{name} is set at the edge only"
+
+
+def test_the_policy_is_enforced_not_report_only():
+    """#1299: report-only blocks nothing; the edge sends the enforcing header only."""
+    headers = _headers(_https_block())
+    assert "Content-Security-Policy" in headers
+    assert "Content-Security-Policy-Report-Only" not in headers
