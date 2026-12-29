@@ -47,7 +47,11 @@ jobs:
       pull-requests: write
     # The repo secret MODEL_API_KEY holds the Kimi key; the callee's own MODEL_API_KEY
     # means the last (Z.ai) provider, so Z.ai goes under its other accepted name.
+    # No OPENAI_API_KEY, deliberately (29 Dec 2026): the callee's Codex step skips
+    # without it and Kimi reviews first. Codex already reviews every pull request
+    # through the ChatGPT Codex app on the owner's plan; the API key paid for the
+    # same review again in credits. A skipped Codex reads "not run" in the failover
+    # summary and is not an alert (scripts/ci/review_bots_health.sh).
     secrets:
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       KIMI_API_KEY: ${{ secrets.MODEL_API_KEY }}
       ZHIPU_API_KEY: ${{ secrets.ZHIPU_API_KEY }}
