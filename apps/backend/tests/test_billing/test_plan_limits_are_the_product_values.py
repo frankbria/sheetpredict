@@ -176,6 +176,13 @@ def test_storage_caps_match_the_adr(default_plans):
 
 
 @pytest.mark.unit
+def test_live_model_limits_match_the_adr(default_plans):
+    """The live_models column (2026-12-29 amendment) is the code's `live_models`."""
+    for tier, cells in decision_rows().items():
+        assert default_plans.PLAN_LIMITS[tier].live_models == _limit(cells[6]), tier
+
+
+@pytest.mark.unit
 def test_every_paid_self_serve_tier_has_a_storage_cap(default_plans):
     """S3 cannot grow without bound: only sales-led ENTERPRISE is uncapped."""
     for tier in PlanTier:

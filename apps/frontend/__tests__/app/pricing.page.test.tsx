@@ -21,6 +21,7 @@ import {
   planFor,
   priceLabel,
   storageLabel,
+  liveModelsLabel,
   type Metric,
 } from '@/lib/billing/plans';
 
@@ -45,6 +46,8 @@ describe('Pricing page', () => {
       }
       const storage = within(card).getByText('Storage').closest('li')!;
       expect(storage).toHaveTextContent(storageLabel(plan.storage_mb));
+      const live = within(card).getByText('Live models').closest('li')!;
+      expect(live).toHaveTextContent(liveModelsLabel(plan.live_models));
     }
   });
 
@@ -55,9 +58,19 @@ describe('Pricing page', () => {
     expect(storageLabel(UNLIMITED)).toBe('Unlimited');
   });
 
-  it('advertises no deployed-model cap, which serving does not enforce', () => {
+  it("states each plan's live models, the owner's numbers, Enterprise by arrangement", () => {
     render(<PricingPage />);
-    expect(screen.queryByText(/deployed models|api endpoints/i)).not.toBeInTheDocument();
+    const shown = PLANS.map((plan) => {
+      const card = screen.getByRole('region', { name: plan.name });
+      return within(card).getByText('Live models').closest('li')!.textContent;
+    });
+    expect(shown).toEqual([
+      'Live models1',
+      'Live models3',
+      'Live models2',
+      'Live models5',
+      'Live modelsBy arrangement',
+    ]);
   });
 
   it('shows Pro monthly and yearly, and only Pro has a yearly price', () => {

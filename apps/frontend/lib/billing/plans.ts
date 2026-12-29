@@ -42,6 +42,8 @@ export interface Plan {
   limits: Record<Metric, number>
   /** Storage for datasets and models, in MB; `-1` is unlimited. */
   storage_mb: number
+  /** Models deployed at once, each a live prediction endpoint; `-1` is by arrangement. */
+  live_models: number
   /** A plain-words condition of the tier (who it is for, what is not there yet). */
   note: string | null
 }
@@ -77,9 +79,15 @@ export function storageLabel(mb: number): string {
   return mb >= 1024 ? `${(mb / 1024).toLocaleString('en-US')} GB` : `${mb.toLocaleString('en-US')} MB`
 }
 
+/** Live models: a count, or "By arrangement" for Enterprise, which sets it per contract. */
+export function liveModelsLabel(count: number): string {
+  return count === UNLIMITED ? 'By arrangement' : count.toLocaleString('en-US')
+}
+
 /** Limits that are not per-period quotas, so not on the pricing table (#768). */
 const OTHER_LABELS: Record<string, string> = {
   storage_mb: 'Storage (MB)',
+  live_models: 'Live models',
 }
 
 /**

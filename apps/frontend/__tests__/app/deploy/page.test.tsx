@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import DeployPage from '@/app/deploy/page';
 import { WorkflowStage } from '@/lib/types/workflow';
+import { planLimit } from '@/lib/billing/planLimit';
 
 // Mock the router
 const mockPush = jest.fn();
@@ -166,6 +167,67 @@ describe('DeployPage', () => {
       // The claims that remain are true of a deployed model.
       expect(screen.getByText('Secure API')).toBeInTheDocument();
       expect(screen.getByText('API key authentication and rate limiting')).toBeInTheDocument();
+    });
+  });
+
+  describe('live-model limit and undeploy', () => {
+    const deployedModel = {
+      model_id: 'model-1',
+      status: 'deployed',
+      is_deployed: true,
+      deployment_endpoint: 'https://api.example.com/v1/models/model-1',
+      deployed_at: '2026-06-16T00:00:00Z',
+    };
+
+    it('undeploys with DELETE /ml/{id}/deploy and returns to the deploy button', async () => {
+      mockFetch
+        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve(deployedModel) })
+        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ status: 'undeployed' }) });
+
+      render(<DeployPage />);
+      fireEvent.click(await screen.findByRole('button', { name: /undeploy model/i }));
+
+      expect(await screen.findByRole('button', { name: /^deploy model$/i })).toBeInTheDocument();
+      const call = mockFetch.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'DELETE');
+      expect(call![0]).toBe('http://localhost:8000/api/v1/ml/model-1/deploy');
+    });
+
+    it('stays deployed when the undeploy fails', async () => {
+      mockFetch
+        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve(deployedModel) })
+        .mockResolvedValueOnce({ ok: false, status: 500, json: () => Promise.resolve({}) });
+
+      render(<DeployPage />);
+      fireEvent.click(await screen.findByRole('button', { name: /undeploy model/i }));
+
+      await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
+      expect(screen.getByText('Model Deployed Successfully!')).toBeInTheDocument();
+    });
+
+    it('opens the plan-limit dialog when the plan has no live-model place left', async () => {
+      const detail = {
+        error: 'quota_exceeded',
+        metric: 'live_models',
+        limit: 1,
+        used: 1,
+        tier: 'free',
+        resets_at: null,
+        message: 'The free plan includes 1 live model, and that many are deployed.',
+        upgrade_available: true,
+      };
+      mockFetch
+        .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve(notDeployedModel) })
+        .mockResolvedValueOnce({ ok: false, status: 402, json: () => Promise.resolve({ detail }) });
+      const opened = jest.spyOn(planLimit, 'show');
+
+      render(<DeployPage />);
+      fireEvent.click(await screen.findByRole('button', { name: /deploy model/i }));
+
+      await waitFor(() => expect(opened).toHaveBeenCalled());
+      expect(opened.mock.calls[0][0]).toMatchObject({ metric: 'live_models', limit: 1, used: 1 });
+      expect(await screen.findByRole('button', { name: /deploy model/i })).toBeInTheDocument();
+      expect(mockCompleteStage).not.toHaveBeenCalled();
+      opened.mockRestore();
     });
   });
 

@@ -18,6 +18,7 @@ import { ModelPerformanceChart } from '@/components/ModelPerformanceChart'
 import { ModelVersions } from '@/components/ModelVersions'
 import { ErrorAnalysisDashboard } from '@/components/ErrorAnalysisDashboard'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { DeploymentCard } from '@/components/model-detail/DeploymentCard'
 
 export default function ModelDetailPage() {
   const params = useParams()
@@ -222,6 +223,8 @@ export default function ModelDetailPage() {
           </CardContent>
         </Card>
       </div>
+
+      <DeploymentCard modelId={model.model_id} isDeployed={model.is_deployed === true} />
 
       {/* Detailed Information */}
       <Tabs defaultValue="performance" className="space-y-4">

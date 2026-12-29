@@ -32,7 +32,7 @@ from fastapi import (
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.auth.nextauth_auth import get_current_user_id
-from app.billing import enforcement, metering
+from app.billing import enforcement, live_models, metering
 from app.billing.enforcement import quota
 from app.billing.plans import TrainingCeilings, training_ceilings_for
 from app.config import public_api_url, settings
@@ -66,6 +66,7 @@ from app.schemas.evaluation import (
 from app.schemas.model import (
     ModelDeployRequest,
     ModelDeployResponse,
+    ModelUndeployResponse,
     PredictionExplanation,
 )
 from app.services import job_notifications, product_events
@@ -2374,6 +2375,13 @@ async def get_sdk_source(
     return Response(content=source, media_type="text/plain")
 
 
+async def _owned_model(model_id: str, user_id: str) -> MLModel:
+    model = await MLModel.find_one(MLModel.model_id == model_id, MLModel.user_id == user_id)
+    if model is None:
+        raise HTTPException(status_code=404, detail="Model not found")
+    return model
+
+
 @router.put("/{model_id}/deploy", response_model=ModelDeployResponse)
 async def deploy_model(
     model_id: str,
@@ -2384,27 +2392,29 @@ async def deploy_model(
     """Deploy a trained model as a production REST endpoint (issue #84).
 
     The model is served by the existing API-key-authenticated production route
-    (``POST /api/v1/production/v1/models/{model_id}/predict``), so deploying just
-    marks the model and surfaces its live endpoint URL. When no ``endpoint`` is
-    supplied we synthesize the production serving URL from the public API base so the
-    caller always gets a usable URL. 404 for unknown/foreign models. Registered
-    before the catch-all ``/{model_id}`` so the literal sub-path wins.
+    (``POST /api/v1/production/v1/models/{model_id}/predict``), which answers only
+    for a deployed model within the plan's live-model limit
+    (``app/billing/live_models.py``). Deploying one more than the plan allows is a
+    402. Re-deploying a live model keeps its place: its ``deployed_at`` is not moved.
+    When no ``endpoint`` is supplied we synthesize the production serving URL from
+    the public API base so the caller always gets a usable URL. 404 for
+    unknown/foreign models. Registered before the catch-all ``/{model_id}`` so the
+    literal sub-path wins.
     """
-    model = await MLModel.find_one(
-        MLModel.model_id == model_id, MLModel.user_id == current_user_id
-    )
-    if model is None:
-        raise HTTPException(status_code=404, detail="Model not found")
+    model = await _owned_model(model_id, current_user_id)
+    if not model.is_deployed:
+        await live_models.refuse_deploy_past_the_limit(current_user_id)
 
     endpoint = payload.endpoint or f"{_public_api_base(http_request)}/production/v1/models/{model_id}"
     now = datetime.now(UTC)
+    deployed_at = as_utc(model.deployed_at) if model.is_deployed and model.deployed_at else now
     # Only these fields (#674): a save() writes the whole copy read above and would
     # revert anything set since, such as the last_used_at every prediction stamps.
     await model.set(
         {
             MLModel.is_deployed: True,
             MLModel.deployment_endpoint: endpoint,
-            MLModel.deployed_at: now,
+            MLModel.deployed_at: deployed_at,
             MLModel.updated_at: now,
         }
     )
@@ -2416,9 +2426,36 @@ async def deploy_model(
     return ModelDeployResponse(
         model_id=model_id,
         status="deployed",
-        deployed_at=model.deployed_at,
+        deployed_at=deployed_at,
         deployment_endpoint=endpoint,
         message=f"Model {model_id} deployed successfully",
+    )
+
+
+@router.delete("/{model_id}/deploy", response_model=ModelUndeployResponse)
+async def undeploy_model(
+    model_id: str,
+    current_user_id: str = Depends(get_current_user_id),
+):
+    """Take a model off its production endpoint, freeing a live-model place.
+
+    The model, its artifacts and its API keys are kept; the endpoint answers 404
+    until the model is deployed again. Idempotent. 404 for unknown/foreign models.
+    """
+    model = await _owned_model(model_id, current_user_id)
+    await model.set(
+        {
+            MLModel.is_deployed: False,
+            MLModel.deployment_endpoint: None,
+            MLModel.deployed_at: None,
+            MLModel.updated_at: datetime.now(UTC),
+        }
+    )
+    await invalidate_model_cache(model_id, current_user_id)
+    return ModelUndeployResponse(
+        model_id=model_id,
+        status="undeployed",
+        message=f"Model {model_id} is no longer deployed",
     )
 
 

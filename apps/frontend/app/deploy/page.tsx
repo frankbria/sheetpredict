@@ -7,8 +7,10 @@ import { WorkflowStage } from '@/lib/types/workflow';
 import { useStageGuard } from '@/lib/hooks/useStageGuard';
 import { StageNavigation } from '@/components/workflow/StageNavigation';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { API_URL } from '@/lib/constants';
 import { getAuthToken } from '@/lib/auth-helpers';
+import { deployModel, undeployModel } from '@/lib/services/deployment';
 import { HugeiconsIcon } from '@/components/ui/icon';
 import { BookOpen01Icon, CheckmarkCircle01Icon, CloudIcon, Copy01Icon, Rocket01Icon, Shield01Icon } from '@hugeicons/core-free-icons';
 import type { DeployResponse, ModelDeploymentView } from '@/lib/types/api';
@@ -96,39 +98,36 @@ export default function DeployPage() {
     setLocalStatus('deploying');
 
     try {
-      const token = await getAuthToken();
-      // Backend route is PUT /ml/{id}/deploy on the real MLModel surface (issue
-      // #84). The backend synthesizes the production serving URL when `endpoint`
-      // is omitted, but we supply it explicitly so the URL matches the host the
-      // browser is talking to (the route at /production/v1/models/{id}/predict).
-      const servingEndpoint = `${API_URL}/production/v1/models/${state.modelId}`;
-      const response = await fetch(`${API_URL}/ml/${state.modelId}/deploy`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ endpoint: servingEndpoint })
+      // The backend synthesizes the serving URL when `endpoint` is omitted; we
+      // supply it so the URL matches the host the browser is talking to.
+      const data = await deployModel(state.modelId!, `${API_URL}/production/v1/models/${state.modelId}`);
+      setLocalDeployment(data);
+      setLocalStatus('deployed');
+
+      completeStage(WorkflowStage.DEPLOYMENT, {
+        deploymentId: data.model_id,
+        apiEndpoint: data.deployment_endpoint,
+        timestamp: new Date().toISOString()
       });
-
-      if (response.ok) {
-        const data = (await response.json()) as DeployResponse;
-        setLocalDeployment(data);
-        setLocalStatus('deployed');
-
-        completeStage(WorkflowStage.DEPLOYMENT, {
-          deploymentId: data.model_id,
-          apiEndpoint: data.deployment_endpoint,
-          timestamp: new Date().toISOString()
-        });
-      } else {
-        // A 4xx/5xx does not throw; without this the spinner would hang forever.
-        console.error(`Failed to deploy model: ${response.status} ${response.statusText}`);
-        setLocalStatus('idle');
-      }
     } catch (error) {
+      // A plan's live-model limit opens the plan-limit dialog (apiError); every
+      // failure returns to the deploy button rather than hanging on the spinner.
       console.error('Failed to deploy model:', error);
       setLocalStatus('idle');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Undeploying frees one of the plan's live-model places; the model is kept.
+  const handleUndeploy = async () => {
+    setLoading(true);
+    try {
+      await undeployModel(state.modelId!);
+      setLocalDeployment(null);
+      setLocalStatus('idle');
+    } catch (error) {
+      console.error('Failed to undeploy model:', error);
     } finally {
       setLoading(false);
     }
@@ -310,6 +309,18 @@ export default function DeployPage() {
                   <HugeiconsIcon icon={CheckmarkCircle01Icon} className="w-4 h-4" />
                   Active
                 </span>
+                <p className="text-xs text-muted-foreground mt-2">
+                  Each plan serves a number of live models; see{' '}
+                  <Link href="/pricing" className="text-primary hover:underline">Pricing</Link>.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleUndeploy}
+                  disabled={loading}
+                  className="mt-3 px-3 py-1.5 text-sm border border-border rounded-md hover:bg-card disabled:opacity-50"
+                >
+                  Undeploy model
+                </button>
               </div>
               <div className="bg-muted rounded-lg p-4">
                 <h4 className="font-medium mb-2">Requests Today</h4>

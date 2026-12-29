@@ -172,6 +172,14 @@ class ModelDeployResponse(BaseModel):
     message: str = Field(..., description="Status message")
 
 
+class ModelUndeployResponse(BaseModel):
+    """Response schema for taking a model off its production endpoint."""
+
+    model_id: str = Field(..., description="Model identifier")
+    status: str = Field(..., description="Deployment status")
+    message: str = Field(..., description="Status message")
+
+
 # Confidence & explainability schemas (issue #83). All fields on the
 # prediction responses that carry these are optional, so older clients and
 # pre-#83 models keep working unchanged.
