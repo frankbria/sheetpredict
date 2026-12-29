@@ -115,7 +115,8 @@ class BillingStatus(BaseModel):
         default=None, description="When the refund window closes (ISO 8601), or null if never paid"
     )
     academic_open: bool = Field(
-        default=False, description="Whether this deployment sells the Academic plan yet"
+        default=False,
+        description="Whether this deployment sells the Academic plan: switched on and priced",
     )
     academic_eligible: bool = Field(
         default=False,
@@ -151,7 +152,9 @@ async def billing_status(current_user_id: str = Depends(get_current_user_id)):
             metric: limits.limit_for(metric)
             for metric in METERED_METRICS  # every metered metric, or the page hides one (#461)
         },
-        academic_open=settings.ACADEMIC_CHECKOUT_ENABLED,
+        # Open only where checkout would take it: switched on, with a price to charge.
+        academic_open=settings.ACADEMIC_CHECKOUT_ENABLED
+        and stripe_client.price_for(PlanTier.ACADEMIC, "month") is not None,
         academic_eligible=await verified_university_domain(current_user_id) is not None,
         refund_eligible=is_in_refund_window(sub.first_paid_at if sub else None),
         refund_window_ends_at=(

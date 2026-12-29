@@ -150,6 +150,10 @@ class TestAcademicCheckout:
 
 @pytest.mark.asyncio
 class TestStatusReportsAcademic:
+    @pytest.fixture(autouse=True)
+    def _priced(self, monkeypatch):
+        monkeypatch.setattr(settings, "STRIPE_PRICE_ACADEMIC", "price_acad", raising=False)
+
     async def test_open_and_eligible(self, async_authorized_client, account, monkeypatch):
         monkeypatch.setattr(settings, "ACADEMIC_CHECKOUT_ENABLED", True)
         await account(verified_email="ada@mit.edu")
@@ -167,3 +171,16 @@ class TestStatusReportsAcademic:
 
         assert body["academic_open"] is False
         assert body["academic_eligible"] is False
+
+    async def test_switched_on_but_unpriced_is_not_open(
+        self, async_authorized_client, account, monkeypatch
+    ):
+        """Checkout would answer 503 without a price, so the page must not offer it."""
+        monkeypatch.setattr(settings, "ACADEMIC_CHECKOUT_ENABLED", True)
+        monkeypatch.setattr(settings, "STRIPE_PRICE_ACADEMIC", None, raising=False)
+        await account(verified_email="ada@mit.edu")
+
+        body = (await async_authorized_client.get(STATUS)).json()
+
+        assert body["academic_open"] is False
+        assert body["academic_eligible"] is True
