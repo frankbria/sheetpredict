@@ -2,7 +2,7 @@
 
 `app.config` loads `apps/backend/.env` without override, so a developer's `OPENAI_API_KEY`
 used to reach every AI service the suite built, and the route tests spent real calls and
-failed on the answer (`model_used == 'gpt-4o-mini'`, not `'fallback'`). CI has no `.env`,
+failed on the answer (`model_used` named the real model, not `'fallback'`). CI has no `.env`,
 so it passed there. `tests/conftest.py` pins the key to nothing before any app import, as
 it does the AWS settings (#878): every service then builds without a client and takes its
 rule-based path. A test that wants a client injects its own (`vars(service)["client"]`).

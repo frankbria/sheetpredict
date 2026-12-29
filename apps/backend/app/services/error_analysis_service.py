@@ -35,7 +35,7 @@ from app.schemas.error_analysis import (
     ErrorSegment,
 )
 from app.utils.circuit_breaker import with_circuit_breaker
-from app.utils.openai_client import build_openai_client, openai_model
+from app.utils.openai_client import build_openai_client, create_completion, openai_model
 
 logger = logging.getLogger(__name__)
 
@@ -557,6 +557,7 @@ class ErrorAnalysisService:
         # mypy from resolving the overloaded create() against literal kwargs.
         client = cast(Any, self.client)
         response = await asyncio.to_thread(
+            create_completion,
             client.chat.completions.create,
             model=self.model,
             messages=[
@@ -571,7 +572,7 @@ class ErrorAnalysisService:
                 {"role": "user", "content": json.dumps(context)},
             ],
             temperature=0.4,
-            max_tokens=600,
+            max_output_tokens=600,
             response_format={"type": "json_object"},
         )
         content = response.choices[0].message.content or "{}"

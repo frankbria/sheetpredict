@@ -21,7 +21,7 @@ from app.schemas.evaluation import (
     RegressionMetrics,
 )
 from app.utils.circuit_breaker import with_circuit_breaker
-from app.utils.openai_client import build_openai_client, openai_model
+from app.utils.openai_client import build_openai_client, create_completion, openai_model
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +151,7 @@ class EvaluationExplanationService:
         # to_thread: the OpenAI client is synchronous; calling it inline would
         # block the event loop for the whole network round-trip
         response = await asyncio.to_thread(
+            create_completion,
             self.client.chat.completions.create,
             model=self.model,
             messages=[
@@ -158,7 +159,7 @@ class EvaluationExplanationService:
                 {"role": "user", "content": self._create_user_prompt(context)},
             ],
             temperature=0.4,
-            max_tokens=1200,
+            max_output_tokens=1200,
             response_format={"type": "json_object"},
         )
         content = response.choices[0].message.content

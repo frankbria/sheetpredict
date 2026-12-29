@@ -15,6 +15,9 @@ this inside the backend container, where it:
   pool authenticated before any rotation and keeps working until then (SCRAM is
   per connection), which is exactly how the Atlas rotation hid for three weeks.
 
+It also asks OpenAI whether the configured model and its fallback still exist and
+are not due to shut down within 90 days (``openai_models``, #1295).
+
 It also counts the accounts created in the last 24 hours (``signups_24h``, #768)
 from the NextAuth ``users`` collection and fails above
 ``SIGNUP_ALERT_THRESHOLD_24H`` — the number that says a signup script is running.
@@ -27,7 +30,7 @@ have S3 and OpenAI (upload is the first product step).
 import asyncio
 import os
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -37,9 +40,15 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from app.api.routes.health import check_openai_api, check_s3_access
 from app.billing.plans import _env_positive_int
 from app.config import resolve_database_name
+from app.utils.openai_client import openai_fallback_model, openai_model
 
 DEFAULT_URL = "http://localhost:8000"
 MONGO_TIMEOUT_MS = 10_000
+OPENAI_MODELS_URL = "https://api.openai.com/v1/models/"
+#: A model OpenAI will shut down within this many days fails the probe (#1295).
+#: OpenAI gives at least six months' notice for a generally available model, so
+#: the alert opens with three months left to move.
+MODEL_SHUTDOWN_WARNING_DAYS = 90
 
 
 async def _fresh_mongo_ping() -> dict[str, Any]:
@@ -81,6 +90,46 @@ async def _signup_rate() -> dict[str, Any]:
         client.close()
     verdict = "healthy" if count <= threshold else "unhealthy"
     return {"status": f"{verdict} ({count} new accounts in 24h, alert above {threshold})"}
+
+
+async def _openai_model_lifecycle(
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, Any]:
+    """Whether the models the app calls (``OPENAI_MODEL`` and its fallback) still
+    exist and are not due to shut down within ``MODEL_SHUTDOWN_WARNING_DAYS`` (#1295).
+
+    gpt-4o-mini's 2027-01-14 shutdown was on OpenAI's deprecations page for three
+    months before anyone here noticed. The models API reports ``shutdown_date`` on
+    each model, so the hourly probe now opens the staging alert in time.
+    """
+    api_key = os.getenv("OPENAI_API_KEY") or ""
+    if not api_key:
+        return {"status": "not_configured"}
+    models = list(dict.fromkeys((openai_model(), openai_fallback_model())))
+    cutoff = datetime.now(UTC).date() + timedelta(days=MODEL_SHUTDOWN_WARNING_DAYS)
+    problems: list[str] = []
+    async with httpx.AsyncClient(transport=transport, timeout=10.0) as client:
+        for model in models:
+            response = await client.get(
+                OPENAI_MODELS_URL + model, headers={"Authorization": f"Bearer {api_key}"}
+            )
+            problems.extend(_model_problem(model, response, cutoff))
+    if problems:
+        return {"status": f"unhealthy ({'; '.join(problems)})"}
+    return {"status": f"healthy ({', '.join(models)}: no shutdown within {MODEL_SHUTDOWN_WARNING_DAYS} days)"}
+
+
+def _model_problem(model: str, response: httpx.Response, cutoff: date) -> list[str]:
+    """What is wrong with one model's answer, if anything. Only the model name, an
+    HTTP status and a date are reported: this output reaches a public issue."""
+    if response.status_code == 404:
+        return [f"{model} not found"]
+    if response.status_code != 200:
+        return [f"{model}: http {response.status_code}"]
+    shutdown = response.json().get("shutdown_date")
+    if shutdown and datetime.fromisoformat(str(shutdown)).date() <= cutoff:
+        return [f"{model} shuts down {str(shutdown)[:10]}"]
+    return []
 
 
 def _is_healthy(status: str) -> bool:
@@ -136,6 +185,7 @@ async def _fresh_statuses() -> dict[str, str]:
         ("mongodb_fresh", _fresh_mongo_ping),
         ("s3", check_s3_access),
         ("openai", check_openai_api),
+        ("openai_models", _openai_model_lifecycle),
         ("signups_24h", _signup_rate),
     )
     for name, check_fn in fresh:

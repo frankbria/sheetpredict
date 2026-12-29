@@ -6,6 +6,8 @@ post-deploy gate run, so it must assert on every per-subsystem status, never on
 the HTTP code alone.
 """
 
+from datetime import UTC, datetime, timedelta
+
 import httpx
 import pytest
 
@@ -41,9 +43,10 @@ def s3_openai(monkeypatch):
     """Stub the fresh-process checks; the fresh Mongo ping is healthy unless a test
     says otherwise (its own real-connection tests are below)."""
 
-    def _set(s3, openai, mongo=_healthy, signups=_healthy):
+    def _set(s3, openai, mongo=_healthy, signups=_healthy, models=_healthy):
         monkeypatch.setattr(health_probe, "check_s3_access", s3)
         monkeypatch.setattr(health_probe, "check_openai_api", openai)
+        monkeypatch.setattr(health_probe, "_openai_model_lifecycle", models)
         monkeypatch.setattr(health_probe, "_fresh_mongo_ping", mongo)
         monkeypatch.setattr(health_probe, "_signup_rate", signups)
 
@@ -61,6 +64,7 @@ def test_every_subsystem_healthy_exits_zero(s3_openai, capsys):
         "mongodb_fresh: healthy",
         "s3: healthy",
         "openai: healthy",
+        "openai_models: healthy",
     ):
         assert line in out
     assert "OK" in out
@@ -271,3 +275,110 @@ def test_a_failing_check_prints_what_kind_of_failure_it_was():
     assert _reported({"status": "unhealthy", "error": "http 401"}) == "unhealthy (http 401)"
     assert _reported({"status": "healthy", "latency_ms": 3}) == "healthy"
     assert not _is_healthy(_reported({"status": "unhealthy", "error": "ReadTimeout"}))
+
+
+# --- #1295: the models the app calls must not be about to shut down ---------------
+
+
+def _models_api(answers: dict[str, httpx.Response]) -> tuple[httpx.MockTransport, list[str]]:
+    """OpenAI's ``GET /v1/models/{id}``, answering per model id, and the ids asked."""
+    asked: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        model = request.url.path.rsplit("/", 1)[-1]
+        asked.append(model)
+        return answers.get(model, httpx.Response(404, json={"error": {"code": "model_not_found"}}))
+
+    return httpx.MockTransport(handle), asked
+
+
+def _model(model: str, shutdown_date: str | None) -> httpx.Response:
+    return httpx.Response(200, json={"id": model, "object": "model", "shutdown_date": shutdown_date})
+
+
+@pytest.fixture
+def openai_models_env(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-a-real-key")
+    monkeypatch.setenv("OPENAI_MODEL", "model-a")
+    monkeypatch.setenv("OPENAI_FALLBACK_MODEL", "model-b")
+
+
+async def test_models_with_no_shutdown_date_are_healthy(openai_models_env):
+    transport, asked = _models_api({"model-a": _model("model-a", None), "model-b": _model("model-b", None)})
+
+    result = await health_probe._openai_model_lifecycle(transport)
+
+    assert asked == ["model-a", "model-b"]
+    assert health_probe._is_healthy(result["status"])
+    assert "model-a, model-b" in result["status"]
+
+
+async def test_a_model_shutting_down_inside_the_window_fails_and_names_the_date(openai_models_env):
+    """The #1295 scenario: gpt-4o-mini carried shutdown_date 2027-01-14 for months."""
+    soon = (datetime.now(UTC) + timedelta(days=30)).date().isoformat()
+    transport, _ = _models_api({"model-a": _model("model-a", soon), "model-b": _model("model-b", None)})
+
+    status = (await health_probe._openai_model_lifecycle(transport))["status"]
+
+    assert not health_probe._is_healthy(status)
+    assert f"model-a shuts down {soon}" in status
+
+
+async def test_a_shutdown_beyond_the_window_is_still_healthy(openai_models_env):
+    later = (datetime.now(UTC) + timedelta(days=health_probe.MODEL_SHUTDOWN_WARNING_DAYS + 30)).date()
+    transport, _ = _models_api(
+        {"model-a": _model("model-a", later.isoformat()), "model-b": _model("model-b", None)}
+    )
+
+    status = (await health_probe._openai_model_lifecycle(transport))["status"]
+
+    assert health_probe._is_healthy(status)
+
+
+async def test_a_missing_fallback_fails(openai_models_env):
+    transport, _ = _models_api({"model-a": _model("model-a", None)})
+
+    status = (await health_probe._openai_model_lifecycle(transport))["status"]
+
+    assert status == "unhealthy (model-b not found)"
+
+
+async def test_a_refused_key_names_only_the_status(openai_models_env):
+    transport, _ = _models_api(
+        {m: httpx.Response(401, json={"error": {"message": "Incorrect API key sk-test-not-a-real-key"}})
+         for m in ("model-a", "model-b")}
+    )
+
+    status = (await health_probe._openai_model_lifecycle(transport))["status"]
+
+    assert status == "unhealthy (model-a: http 401; model-b: http 401)"
+    assert "sk-" not in status
+
+
+async def test_one_model_named_twice_is_asked_once(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-a-real-key")
+    monkeypatch.setenv("OPENAI_MODEL", "model-a")
+    monkeypatch.setenv("OPENAI_FALLBACK_MODEL", "model-a")
+    transport, asked = _models_api({"model-a": _model("model-a", None)})
+
+    await health_probe._openai_model_lifecycle(transport)
+
+    assert asked == ["model-a"]
+
+
+async def test_no_key_is_a_config_gap():
+    """The suite pins OPENAI_API_KEY blank (#1089); staging must have one."""
+    assert await health_probe._openai_model_lifecycle() == {"status": "not_configured"}
+
+
+def test_a_model_about_to_shut_down_fails_the_probe(s3_openai, capsys):
+    async def shutting_down() -> dict:
+        return {"status": "unhealthy (model-a shuts down 2027-01-14)"}
+
+    s3_openai(_healthy, _healthy, models=shutting_down)
+    transport = _ready_transport(200, {"mongodb": {"status": "healthy"}})
+
+    assert health_probe.main(transport=transport) == 1
+    out = capsys.readouterr().out
+    assert "openai_models: unhealthy (model-a shuts down 2027-01-14)" in out
+    assert "FAIL: openai_models" in out

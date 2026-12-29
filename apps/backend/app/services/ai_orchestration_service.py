@@ -37,7 +37,7 @@ from app.schemas.ai_orchestration import (
     WorkflowStageId,
 )
 from app.utils.circuit_breaker import with_circuit_breaker
-from app.utils.openai_client import build_openai_client, openai_model
+from app.utils.openai_client import build_openai_client, create_completion, openai_model
 
 logger = logging.getLogger(__name__)
 
@@ -683,6 +683,7 @@ class AIOrchestrationService:
     )
     async def _openai_summary(self, context: dict[str, Any]) -> str | None:
         response = await asyncio.to_thread(
+            create_completion,
             cast(Any, self.client).chat.completions.create,
             model=self.model,
             messages=[
@@ -695,7 +696,7 @@ class AIOrchestrationService:
                 {"role": "user", "content": json.dumps(context, default=str)},
             ],
             temperature=0.3,
-            max_tokens=300,
+            max_output_tokens=300,
             response_format={"type": "json_object"},
         )
         content = response.choices[0].message.content
@@ -973,6 +974,7 @@ class AIOrchestrationService:
     )
     async def _stage_guidance_summary(self, context: dict[str, Any]) -> str | None:
         response = await asyncio.to_thread(
+            create_completion,
             cast(Any, self.client).chat.completions.create,
             model=self.model,
             messages=[
@@ -986,7 +988,7 @@ class AIOrchestrationService:
                 {"role": "user", "content": json.dumps(context, default=str)},
             ],
             temperature=0.3,
-            max_tokens=300,
+            max_output_tokens=300,
             response_format={"type": "json_object"},
         )
         content = response.choices[0].message.content
