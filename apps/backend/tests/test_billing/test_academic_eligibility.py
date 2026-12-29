@@ -66,6 +66,25 @@ def test_the_domain_list_holds_no_shared_suffix():
         d for d in listed if len(d.split(".")) == 2 and d.split(".")[0] in shared
     ]
     assert not [d for d in listed if "." not in d or d != d.strip().lower()]
+    free_mail = {
+        "gmail.com",
+        "googlemail.com",
+        "outlook.com",
+        "hotmail.com",
+        "live.com",
+        "yahoo.com",
+        "icloud.com",
+        "aol.com",
+        "proton.me",
+        "protonmail.com",
+        "gmx.de",
+        "web.de",
+        "mail.ru",
+        "yandex.ru",
+        "qq.com",
+        "163.com",
+    }
+    assert not listed & free_mail
 
 
 @pytest.fixture
