@@ -162,6 +162,7 @@ services:
       STRIPE_PRICE_ENTERPRISE: ${STRIPE_PRICE_ENTERPRISE:-}
       # Academic checkout, off unless "true" (app/billing/academic.py): the owner's go per host.
       ACADEMIC_CHECKOUT_ENABLED: ${ACADEMIC_CHECKOUT_ENABLED:-false}
+      ACADEMIC_RECHECK_ENABLED: ${ACADEMIC_RECHECK_ENABLED:-false}
       # Email (#494, ADR-004). Optional (`:-`): with either unset the backend sends
       # no mail and says so at startup ("Email:"). Guard both with `:?` once the
       # sender domain is verified and job mail is something customers rely on.

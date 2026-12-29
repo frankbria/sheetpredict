@@ -1,0 +1,385 @@
+"""The Academic 12-month re-check: what it decides, what it says, and what it does.
+
+The rules are the owner's (2026-12-29): a notice 30 days before, a reminder 7 days
+before, renewal by signing in with the university account, a move to Pro from the
+next bill for Workspace accounts only, support by hand for everyone else, and no
+move unless the notice went out at least 30 days earlier.
+"""
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from bson import ObjectId
+
+from app.billing import academic_recheck, stripe_client
+from app.billing.academic_recheck import (
+    NOTICE,
+    TERM,
+    Action,
+    Case,
+    decide,
+    due_date,
+    moved_email,
+    notice_email,
+    reminder_email,
+    report,
+    run,
+)
+from app.config import settings
+from app.models.subscription import PlanTier, Subscription, SubscriptionStatus
+
+QUALIFIED = datetime(2027, 1, 10, tzinfo=UTC)
+DUE = QUALIFIED + TERM
+
+
+def _case(**fields) -> Case:
+    base = {"qualified_at": QUALIFIED, "workspace": "ox.ac.uk", "domain": "ox.ac.uk"}
+    return Case(**{**base, **fields})
+
+
+# ------------------------------------------------------------------ decide
+
+
+class TestDecide:
+    def test_an_unstamped_subscription_is_stamped_on_first_sight(self):
+        assert decide(_case(qualified_at=None), QUALIFIED) is Action.STAMP
+
+    def test_nothing_is_due_before_the_notice_window(self):
+        assert decide(_case(), DUE - NOTICE - timedelta(days=1)) is Action.WAIT
+
+    def test_the_notice_is_due_30_days_before(self):
+        assert decide(_case(), DUE - NOTICE) is Action.NOTICE
+
+    def test_a_late_notice_is_still_sent_after_the_due_date(self):
+        assert decide(_case(), DUE + timedelta(days=3)) is Action.NOTICE
+
+    def test_the_reminder_is_due_7_days_before(self):
+        case = _case(notice_sent_at=DUE - NOTICE)
+        assert decide(case, DUE - timedelta(days=8)) is Action.WAIT
+        assert decide(case, DUE - timedelta(days=7)) is Action.REMINDER
+
+    def test_a_workspace_account_moves_at_the_due_date(self):
+        case = _case(
+            notice_sent_at=DUE - NOTICE, reminder_sent_at=DUE - timedelta(days=7)
+        )
+        assert decide(case, DUE - timedelta(seconds=1)) is Action.WAIT
+        assert decide(case, DUE) is Action.MOVE
+
+    def test_a_personal_account_goes_to_support_never_to_pro(self):
+        case = _case(workspace=None, notice_sent_at=DUE - NOTICE)
+        assert decide(case, DUE) is Action.SUPPORT
+
+    def test_an_account_with_no_domain_goes_to_support(self):
+        case = _case(domain=None, notice_sent_at=DUE - NOTICE)
+        assert decide(case, DUE) is Action.SUPPORT
+
+    def test_no_move_without_a_notice(self):
+        assert decide(_case(), DUE + timedelta(days=60)) is Action.NOTICE
+
+    def test_a_late_notice_moves_the_date_to_30_days_after_it(self):
+        late = DUE + timedelta(days=10)
+        case = _case(notice_sent_at=late)
+        assert due_date(case) == late + NOTICE
+        assert decide(case, late + NOTICE - timedelta(seconds=1)) is not Action.MOVE
+        assert decide(case, late + NOTICE) is Action.MOVE
+
+    def test_a_sign_in_in_the_window_renews(self):
+        case = _case(
+            notice_sent_at=DUE - NOTICE,
+            verified_at=DUE - timedelta(days=5),
+            verified_domain="ox.ac.uk",
+        )
+        assert decide(case, DUE) is Action.RENEW
+
+    def test_a_sign_in_before_the_window_does_not_renew(self):
+        case = _case(
+            verified_at=DUE - NOTICE - timedelta(days=1), verified_domain="ox.ac.uk"
+        )
+        assert decide(case, DUE - NOTICE) is Action.NOTICE
+
+    def test_a_sign_in_without_a_university_address_does_not_renew(self):
+        case = _case(verified_at=DUE - timedelta(days=5), verified_domain=None)
+        assert decide(case, DUE - NOTICE) is Action.NOTICE
+
+    def test_a_handled_account_is_left_alone(self):
+        case = _case(notice_sent_at=DUE - NOTICE, handled_at=DUE)
+        assert decide(case, DUE + timedelta(days=5)) is Action.WAIT
+
+
+# ------------------------------------------------------------------ wording
+
+
+class TestEmails:
+    def test_the_notice_states_both_prices_the_date_and_how_to_stay(self):
+        subject, body = notice_email(_case(), DUE)
+        assert subject == "Confirm your Academic plan by 10 January 2028"
+        assert "$8 a month" in body and "Pro at $29 a month" in body
+        assert "university Google account (ox.ac.uk)" in body
+        assert "support@sheetpredict.app" in body
+
+    def test_a_personal_account_is_promised_support_not_a_move(self):
+        _, body = notice_email(_case(workspace=None), DUE)
+        assert "our support team will contact you before anything changes" in body
+        assert "$29" not in body
+
+    def test_the_reminder_states_the_date(self):
+        subject, body = reminder_email(_case(), DUE)
+        assert subject == "7 days left to confirm your Academic plan"
+        assert "before 10 January 2028" in body
+
+    def test_the_moved_email_states_the_price_and_the_charge_date(self):
+        subject, body = moved_email(DUE, DUE + timedelta(days=12))
+        assert subject == "Your plan is now Pro"
+        assert "on 22 January 2028, will be $29 a month instead of $8" in body
+        assert "Nothing has been charged yet" in body
+
+    def test_the_prices_match_the_plan_list(self):
+        import json
+        from pathlib import Path
+
+        plans = json.loads(
+            (Path(__file__).parents[3] / "frontend/lib/billing/plans.json").read_text()
+        )
+        price = {t["tier"]: t["price_usd_per_month"] for t in plans["tiers"]}
+        assert academic_recheck.ACADEMIC_PRICE == f"${price['academic']}"
+        assert academic_recheck.PRO_PRICE == f"${price['pro']}"
+
+
+def test_the_report_holds_counts_only():
+    from collections import Counter
+
+    lines = report(Counter({"notice": 2}), Counter({"move to Pro": 1}), applied=False)
+    assert "applied: no (dry run)" in lines
+    assert "notice: 2" in lines
+    assert "failed move to Pro: 1" in lines
+
+
+# ------------------------------------------------------------------ the run
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """Stand in for the mail provider; keep what was sent."""
+    messages: list[dict] = []
+
+    async def _send(to, subject, text, *, idempotency_key, headers=None):
+        messages.append(
+            {"to": to, "subject": subject, "text": text, "key": idempotency_key}
+        )
+        return True
+
+    monkeypatch.setattr(academic_recheck.email_service, "send", _send)
+    return messages
+
+
+@pytest.fixture
+def switched(monkeypatch):
+    """Stand in for Stripe's price switch; keep what was asked."""
+    calls: list[tuple[str, str]] = []
+
+    async def _switch(subscription_id, price_id):
+        calls.append((subscription_id, price_id))
+
+    monkeypatch.setattr(stripe_client, "switch_subscription_price", _switch)
+    monkeypatch.setattr(settings, "STRIPE_PRICE_PRO", "price_pro_month", raising=False)
+    return calls
+
+
+@pytest.fixture
+async def academic(setup_database):
+    """A real Academic subscription and `users` row. Returns a builder."""
+    made: list[ObjectId] = []
+    users = Subscription.get_motor_collection().database["users"]
+
+    async def _make(account: dict | None = None, **row):
+        user_id = ObjectId()
+        made.append(user_id)
+        await users.insert_one(
+            {"_id": user_id, "email": "ada@ox.ac.uk", **(account or {})}
+        )
+        await Subscription.get_motor_collection().insert_one(
+            {
+                "user_id": str(user_id),
+                "plan_tier": PlanTier.ACADEMIC.value,
+                "status": SubscriptionStatus.ACTIVE.value,
+                "stripe_subscription_id": f"sub_{user_id}",
+                "current_period_end": DUE + timedelta(days=12),
+                "academic_qualified_at": QUALIFIED,
+                "academic_domain": "ox.ac.uk",
+                "academic_workspace": "ox.ac.uk",
+                **row,
+            }
+        )
+        return str(user_id)
+
+    yield _make
+    for user_id in made:
+        await users.delete_one({"_id": user_id})
+        await Subscription.get_motor_collection().delete_many({"user_id": str(user_id)})
+
+
+async def _row(user_id: str) -> dict:
+    return await Subscription.get_motor_collection().find_one({"user_id": user_id})
+
+
+pytestmark_async = pytest.mark.asyncio
+
+
+@pytest.mark.asyncio
+class TestRun:
+    async def test_a_dry_run_writes_sends_and_switches_nothing(
+        self, academic, sent, switched
+    ):
+        user = await academic(academic_notice_sent_at=DUE - NOTICE)
+
+        due, failed = await run(apply=False, now=DUE)
+
+        assert due["move to Pro"] >= 1
+        assert not failed and not sent and not switched
+        assert "academic_handled_at" not in await _row(user)
+
+    async def test_the_notice_is_sent_and_recorded(self, academic, sent, switched):
+        user = await academic()
+
+        await run(apply=True, now=DUE - NOTICE)
+
+        assert [m["subject"] for m in sent] == [
+            "Confirm your Academic plan by 10 January 2028"
+        ]
+        assert sent[0]["to"] == "ada@ox.ac.uk"
+        assert (await _row(user))["academic_notice_sent_at"] is not None
+
+    async def test_a_notice_that_could_not_be_sent_is_not_recorded_so_nobody_moves(
+        self, academic, monkeypatch, switched
+    ):
+        async def _refused(*args, **kwargs):
+            return False
+
+        monkeypatch.setattr(academic_recheck.email_service, "send", _refused)
+        user = await academic()
+
+        _, failed = await run(apply=True, now=DUE + timedelta(days=40))
+
+        assert failed["notice"] == 1
+        assert "academic_notice_sent_at" not in await _row(user)
+        assert not switched
+
+    async def test_a_workspace_account_is_moved_from_its_next_bill_and_told(
+        self, academic, sent, switched
+    ):
+        user = await academic(
+            academic_notice_sent_at=DUE - NOTICE,
+            academic_reminder_sent_at=DUE - timedelta(days=7),
+        )
+
+        await run(apply=True, now=DUE)
+
+        assert switched == [(f"sub_{user}", "price_pro_month")]
+        assert [m["subject"] for m in sent] == ["Your plan is now Pro"]
+        assert "on 22 January 2028, will be $29 a month" in sent[0]["text"]
+        assert (await _row(user))["academic_handled_at"] is not None
+
+    async def test_a_moved_email_that_fails_is_handed_to_support_and_counted(
+        self, academic, monkeypatch, switched
+    ):
+        to_support: list[dict] = []
+
+        async def _customer_mail_fails(
+            to, subject, text, *, idempotency_key, headers=None
+        ):
+            if to == "support@sheetpredict.app":
+                to_support.append({"subject": subject, "text": text})
+                return True
+            return False
+
+        monkeypatch.setattr(
+            academic_recheck.email_service, "send", _customer_mail_fails
+        )
+        user = await academic(academic_notice_sent_at=DUE - NOTICE)
+
+        _, failed = await run(apply=True, now=DUE)
+
+        assert failed["move to Pro"] == 1
+        assert len(switched) == 1
+        assert [m["subject"] for m in to_support] == [
+            "Academic re-check: a Pro move email did not go out"
+        ]
+        assert (
+            user in to_support[0]["text"] and "22 January 2028" in to_support[0]["text"]
+        )
+
+    async def test_a_handled_account_is_not_moved_twice(self, academic, sent, switched):
+        await academic(academic_notice_sent_at=DUE - NOTICE)
+
+        await run(apply=True, now=DUE)
+        await run(apply=True, now=DUE + timedelta(days=1))
+
+        assert len(switched) == 1
+
+    async def test_a_personal_account_goes_to_support_and_is_never_switched(
+        self, academic, sent, switched
+    ):
+        user = await academic(
+            academic_workspace=None, academic_notice_sent_at=DUE - NOTICE
+        )
+
+        await run(apply=True, now=DUE)
+
+        assert not switched
+        assert [m["to"] for m in sent] == ["support@sheetpredict.app"]
+        assert user in sent[0]["text"]
+        assert "ada@ox.ac.uk" not in sent[0]["text"]
+
+    async def test_a_sign_in_in_the_window_renews_for_another_year(
+        self, academic, sent, switched
+    ):
+        signed_in = DUE - timedelta(days=5)
+        user = await academic(
+            account={
+                "verified_email": "ada@ox.ac.uk",
+                "verified_email_at": signed_in,
+                "verified_email_workspace": "ox.ac.uk",
+            },
+            academic_notice_sent_at=DUE - NOTICE,
+        )
+
+        await run(apply=True, now=DUE)
+
+        row = await _row(user)
+        assert not switched and not sent
+        assert row["academic_qualified_at"].replace(tzinfo=UTC) == signed_in
+        assert "academic_notice_sent_at" not in row
+
+    async def test_a_failed_switch_is_counted_and_marks_nothing(
+        self, academic, sent, monkeypatch
+    ):
+        async def _down(*args):
+            raise stripe_client.BillingProviderError("down")
+
+        monkeypatch.setattr(stripe_client, "switch_subscription_price", _down)
+        monkeypatch.setattr(
+            settings, "STRIPE_PRICE_PRO", "price_pro_month", raising=False
+        )
+        user = await academic(academic_notice_sent_at=DUE - NOTICE)
+
+        _, failed = await run(apply=True, now=DUE)
+
+        assert failed["move to Pro"] == 1
+        assert not sent
+        assert "academic_handled_at" not in await _row(user)
+
+    async def test_an_unstamped_academic_row_is_stamped(self, academic, sent, switched):
+        user = await academic(academic_qualified_at=None)
+
+        await run(apply=True, now=DUE)
+
+        assert (await _row(user))["academic_qualified_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_missing_database_setting_is_named(monkeypatch, capsys):
+    monkeypatch.delenv("MONGODB_URI", raising=False)
+    monkeypatch.setenv("MONGODB_DB", "x")
+
+    assert await academic_recheck.main([]) == 2
+    assert "missing settings: MONGODB_URI" in capsys.readouterr().out

@@ -183,9 +183,7 @@ def _parse_cors_origins(raw: str | None) -> list[str]:
     return parts or ["*"]
 
 
-def resolve_cors_origins(
-    raw: str | None, environment: str | None = None
-) -> list[str]:
+def resolve_cors_origins(raw: str | None, environment: str | None = None) -> list[str]:
     """Resolve CORS origins, refusing wildcard in production-like envs (#256).
 
     CORS is registered with ``allow_credentials=True`` (main.py); with a ``"*"``
@@ -257,7 +255,9 @@ def resolve_signup_mode(
     if value in SIGNUP_MODES:
         return value
     if value:
-        logger.error("SIGNUP_MODE=%r is not one of %s; using 'invite'", raw, SIGNUP_MODES)
+        logger.error(
+            "SIGNUP_MODE=%r is not one of %s; using 'invite'", raw, SIGNUP_MODES
+        )
         return "invite"
     if production_like:
         return "invite"
@@ -283,7 +283,9 @@ def is_admin_email(email: str | None, raw: str | None = None) -> bool:
     CLOSED — nobody is an admin. The only admin concept in the codebase; there
     is no role field.
     """
-    allowlist = parse_invite_allowlist(os.getenv("ADMIN_EMAILS") if raw is None else raw)
+    allowlist = parse_invite_allowlist(
+        os.getenv("ADMIN_EMAILS") if raw is None else raw
+    )
     return email is not None and email.strip().lower() in allowlist
 
 
@@ -301,7 +303,12 @@ def current_signup_mode() -> str:
 # AWS_S3_BUCKET, versioning via S3_BUCKET. A deploy that sets only one name left
 # the others unset (download raised, versioning targeted the wrong bucket).
 # Resolve them all to one value so a deploy only needs to set one.
-S3_BUCKET_ENV_NAMES = ("AWS_BUCKET_NAME", "AWS_S3_BUCKET", "S3_BUCKET", "S3_BUCKET_NAME")
+S3_BUCKET_ENV_NAMES = (
+    "AWS_BUCKET_NAME",
+    "AWS_S3_BUCKET",
+    "S3_BUCKET",
+    "S3_BUCKET_NAME",
+)
 
 
 def resolve_s3_bucket() -> str | None:
@@ -419,6 +426,12 @@ class Settings(BaseModel):
     # (`app/billing/academic.py`). Off by default: production stays closed.
     ACADEMIC_CHECKOUT_ENABLED: bool = (
         os.getenv("ACADEMIC_CHECKOUT_ENABLED", "false").strip().lower() == "true"
+    )
+    # The Academic 12-month re-check (`app/billing/academic_recheck.py`) sends
+    # notices, moves Workspace accounts to Pro and hands the rest to support only
+    # where this is "true". Off, `--apply` does nothing; the dry run always reads.
+    ACADEMIC_RECHECK_ENABLED: bool = (
+        os.getenv("ACADEMIC_RECHECK_ENABLED", "false").strip().lower() == "true"
     )
 
     # CORS settings

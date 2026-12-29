@@ -74,6 +74,9 @@ _QUALIFICATION_FIELDS = (
     "academic_domain",
     "academic_workspace",
     "academic_subscription_id",
+    "academic_notice_sent_at",
+    "academic_reminder_sent_at",
+    "academic_handled_at",
 )
 
 

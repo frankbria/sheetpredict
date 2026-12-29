@@ -290,7 +290,9 @@ async def retrieve_dispute(dispute_id: str) -> dict[str, Any]:
     """
     stripe = _client()
     try:
-        dispute = await _to_thread(stripe.Dispute.retrieve, dispute_id, expand=["charge"])
+        dispute = await _to_thread(
+            stripe.Dispute.retrieve, dispute_id, expand=["charge"]
+        )
     except Exception as exc:  # noqa: BLE001 - narrowed by re-raise below
         _reraise_provider_error(exc)
     return dispute.to_dict()
@@ -315,6 +317,27 @@ async def cancel_subscription(subscription_id: str) -> None:
         _reraise_provider_error(refusal)
     if current.to_dict().get("status") != "canceled":
         _reraise_provider_error(refusal)
+
+
+async def switch_subscription_price(subscription_id: str, price_id: str) -> None:
+    """Move a subscription to another price from its next bill, with no proration.
+
+    Used by the Academic re-check to move an unconfirmed Academic subscription to
+    Pro monthly: nothing is charged now, and the next invoice is at the new price.
+    Idempotent: setting the price it already has changes nothing.
+    """
+    stripe = _client()
+    try:
+        current = await _to_thread(stripe.Subscription.retrieve, subscription_id)
+        item_id = current.to_dict()["items"]["data"][0]["id"]
+        await _to_thread(
+            stripe.Subscription.modify,
+            subscription_id,
+            items=[{"id": item_id, "price": price_id}],
+            proration_behavior="none",
+        )
+    except Exception as exc:  # noqa: BLE001 - narrowed by re-raise below
+        _reraise_provider_error(exc)
 
 
 async def create_portal_session(user_id: str, return_url: str) -> dict[str, Any]:
