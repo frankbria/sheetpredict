@@ -23,6 +23,7 @@ from app.utils.openai_client import (
     create_completion,
     openai_model,
 )
+from app.utils.openai_quota import is_quota_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -253,6 +254,8 @@ class DatasetSummarizationService:
             )
             
         except Exception as e:
+            if is_quota_refusal(e):
+                raise  # the breaker's to report, once per outage; the caller falls back
             logger.error(f"OpenAI API error: {e}")
             return self._generate_fallback_summary(context)
     

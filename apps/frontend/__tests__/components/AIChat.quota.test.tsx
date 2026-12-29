@@ -7,6 +7,7 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { AIChat } from '@/components/AIChat'
 import { planLimit } from '@/lib/billing/planLimit'
 import { QuotaExceededError } from '@/lib/services/apiError'
+import { AI_UNAVAILABLE } from '@/components/chat/chatFailureMessage'
 
 jest.mock('next-auth/react', () => ({
   useSession: () => ({ data: { user: { id: 'user-123' } }, status: 'authenticated' }),
@@ -76,5 +77,31 @@ describe('AIChat quota handling (#767 AC5)', () => {
     expect(err?.limit).toBe(30)
     expect(err?.used).toBe(30)
     expect(err?.upgrade_available).toBe(true)
+  })
+
+  it('says AI is temporarily unavailable on a 503 (spending cap, ceiling or open breaker)', async () => {
+    jest.useFakeTimers()
+    ;(global.fetch as jest.Mock).mockResolvedValue({
+      ok: false,
+      status: 503,
+      statusText: 'Service Unavailable',
+      json: async () => ({ error: 'AI service unavailable', detail: 'AI service unavailable' }),
+      text: async () => '',
+    })
+
+    render(<AIChat />)
+    await act(async () => {
+      jest.advanceTimersByTime(2000)
+    })
+    jest.useRealTimers()
+
+    const input = screen.getByPlaceholderText('Type your message...')
+    fireEvent.change(input, { target: { value: 'Summarise my data' } })
+    fireEvent.submit(input.closest('form')!)
+
+    await waitFor(() => {
+      expect(screen.getByText(AI_UNAVAILABLE)).toBeInTheDocument()
+    })
+    expect(planLimit.get()).toBeNull()
   })
 })

@@ -7,6 +7,7 @@ import logging
 from beanie import PydanticObjectId
 from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.auth.nextauth_auth import get_current_user_id
@@ -115,11 +116,11 @@ async def get_cached_insights(
     )
 
 
-@router.post("/chat", dependencies=[Depends(quota("ai_calls"))])
+@router.post("/chat", dependencies=[Depends(quota("ai_calls"))], response_model=dict[str, str])
 async def chat(
     request: ChatRequest,
     current_user_id: str = Depends(get_current_user_id),
-) -> dict[str, str]:
+) -> dict[str, str] | JSONResponse:
     """
     Dataset chat (#461). The Next.js `/api/chat` proxy forwards here so the call is
     reserved against `ai_calls` and refunded by the middleware on any failure.
@@ -127,12 +128,14 @@ async def chat(
     try:
         reply = await ai_chat_service.reply(request)
     except CircuitBreakerOpen:
-        # Open breaker or the #768 daily ceiling: chat has no rule-based answer to
-        # fall back to, so it is a 503, which the refund middleware hands back.
-        raise HTTPException(
+        # Open breaker, the #768 daily ceiling or OpenAI's spending cap: chat has no
+        # rule-based answer to fall back to, so it is a 503, which the refund
+        # middleware hands back. Returned, not raised: the 5xx handler logs every
+        # raised one at ERROR, and the outage is already alerted once, not per chat.
+        return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="AI chat is temporarily unavailable. Please try again later.",
-        ) from None
+            content={"detail": "AI chat is temporarily unavailable. Please try again later."},
+        )
     if reply is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

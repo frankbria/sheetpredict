@@ -1,12 +1,13 @@
 'use client'
 
+import { chatFailureMessage } from '@/components/chat/chatFailureMessage'
 import { useState, useRef, useEffect, useMemo } from 'react'
 import { useDatasetChatContext } from '@/lib/hooks/useDatasetChatContext'
 import { useSession } from 'next-auth/react'
 import { HugeiconsIcon } from '@/components/ui/icon'
 import { Loading03Icon, SentIcon } from '@hugeicons/core-free-icons'
 import ReactMarkdown from 'react-markdown'
-import { apiError, QuotaExceededError } from '@/lib/services/apiError'
+import { apiError } from '@/lib/services/apiError'
 
 interface Message {
   role: 'user' | 'assistant'
@@ -118,21 +119,8 @@ export function AIChat() {
     } catch (error) {
       console.error('Error getting AI response:', error)
       
-      let errorMessage = 'I apologize, but I encountered an error processing your request.';
+      const errorMessage = chatFailureMessage(error)
 
-      if (error instanceof QuotaExceededError) {
-        // The backend's own sentence (e.g. "You have used all 10 uploads
-        // included in the free plan this month.") is more useful here than a
-        // generic apology — planLimit.show() has already opened the dialog too.
-        errorMessage = error.message;
-      } else if (error instanceof Error) {
-        if (error.message.includes('OpenAI')) {
-          errorMessage = 'I apologize, but there was an issue connecting to the AI service. This might be due to rate limiting or a temporary service disruption. Please try again in a few minutes.';
-        } else if (error.message.includes('network') || error.message.includes('fetch')) {
-          errorMessage = 'I apologize, but there was a network error. Please check your internet connection and try again.';
-        }
-      }
-      
       setMessages(prev => [...prev, { 
         role: 'assistant', 
         content: errorMessage
