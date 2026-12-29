@@ -414,6 +414,12 @@ class Settings(BaseModel):
     STRIPE_PRICE_ACADEMIC: str | None = os.getenv("STRIPE_PRICE_ACADEMIC")
     STRIPE_PRICE_TEAM: str | None = os.getenv("STRIPE_PRICE_TEAM")
     STRIPE_PRICE_ENTERPRISE: str | None = os.getenv("STRIPE_PRICE_ENTERPRISE")
+    # Academic checkout opens only where this is "true" (the owner's go for each host),
+    # and then only to an account with a verified university address
+    # (`app/billing/academic.py`). Off by default: production stays closed.
+    ACADEMIC_CHECKOUT_ENABLED: bool = (
+        os.getenv("ACADEMIC_CHECKOUT_ENABLED", "false").strip().lower() == "true"
+    )
 
     # CORS settings
     @property

@@ -243,11 +243,14 @@ class TestCheckout:
 
         assert response.status_code == (403 if tier == "academic" else 422)
 
-    async def test_academic_is_refused_until_verification_exists(
+    async def test_academic_is_refused_to_an_unverified_account(
         self, async_authorized_client, setup_database, monkeypatch
     ):
-        """A priced Academic plan is still not sold: anyone could buy $8 instead of $29."""
+        """A priced, open Academic plan is still not sold to an account with no
+        verified university address: anyone could buy $8 instead of $29. The
+        verified path is in `tests/test_billing/test_academic_eligibility.py`."""
         monkeypatch.setattr(settings, "STRIPE_PRICE_ACADEMIC", "price_acad", raising=False)
+        monkeypatch.setattr(settings, "ACADEMIC_CHECKOUT_ENABLED", True)
         captured = self._capture_session(monkeypatch)
 
         response = await async_authorized_client.post(

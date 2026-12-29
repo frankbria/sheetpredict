@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from app.auth.nextauth_auth import get_current_user_id
 from app.billing import metering, stripe_client
+from app.billing.academic import verified_university_domain
 from app.billing.plans import METERED_METRICS, limits_for
 from app.billing.refunds import is_in_refund_window, refund_window_ends_at
 from app.config import settings
@@ -113,6 +114,13 @@ class BillingStatus(BaseModel):
     refund_window_ends_at: str | None = Field(
         default=None, description="When the refund window closes (ISO 8601), or null if never paid"
     )
+    academic_open: bool = Field(
+        default=False, description="Whether this deployment sells the Academic plan yet"
+    )
+    academic_eligible: bool = Field(
+        default=False,
+        description="Whether the account's provider-verified address is a university's",
+    )
 
 
 @router.get("/status", response_model=BillingStatus)
@@ -143,6 +151,8 @@ async def billing_status(current_user_id: str = Depends(get_current_user_id)):
             metric: limits.limit_for(metric)
             for metric in METERED_METRICS  # every metered metric, or the page hides one (#461)
         },
+        academic_open=settings.ACADEMIC_CHECKOUT_ENABLED,
+        academic_eligible=await verified_university_domain(current_user_id) is not None,
         refund_eligible=is_in_refund_window(sub.first_paid_at if sub else None),
         refund_window_ends_at=(
             _window_end.isoformat()
@@ -150,6 +160,24 @@ async def billing_status(current_user_id: str = Depends(get_current_user_id)):
             else None
         ),
     )
+
+
+ACADEMIC_NOT_OPEN = "the academic plan is not open on this deployment yet"
+ACADEMIC_NEEDS_UNIVERSITY = (
+    "the academic plan needs a verified university address: sign in with your "
+    "university Google account, or write to support"
+)
+
+
+async def _require_academic_eligibility(user_id: str) -> None:
+    """403 unless Academic is open here and the account's verified address is a
+    university's (`app/billing/academic.py`)."""
+    if not settings.ACADEMIC_CHECKOUT_ENABLED:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=ACADEMIC_NOT_OPEN)
+    if await verified_university_domain(user_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=ACADEMIC_NEEDS_UNIVERSITY
+        )
 
 
 @router.post("/checkout")
@@ -165,12 +193,7 @@ async def start_checkout(
         )
 
     if body.tier == PlanTier.ACADEMIC:
-        # Academic is sold only to verified university accounts, and verification
-        # (university sign-in) is not built yet: refused for everyone until it is.
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="the academic plan needs a verified university account",
-        )
+        await _require_academic_eligibility(current_user_id)
     if (body.tier, body.interval) not in stripe_client.PRICE_SETTINGS:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

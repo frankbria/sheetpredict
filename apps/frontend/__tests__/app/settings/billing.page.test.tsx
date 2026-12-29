@@ -136,10 +136,47 @@ describe('Plan & usage', () => {
     expect(screen.getByRole('button', { name: /choose team/i })).toHaveTextContent(
       priceLabel(planFor('team'))
     )
-    // Academic verification is not built and its checkout answers 403: no button.
+    // This deployment does not sell Academic yet (its checkout answers 403): no button.
     expect(screen.queryByRole('button', { name: /academic/i })).not.toBeInTheDocument()
     expect(screen.getByTestId('academic-soon')).toHaveTextContent(/available soon/i)
     expect(screen.getByText(/renew monthly or yearly/i)).toBeInTheDocument()
+  })
+
+  it('tells a free user without a verified university address how to qualify where Academic is sold', async () => {
+    mockStatus(status({ academic_open: true, academic_eligible: false }))
+
+    render(<BillingSettingsPage />)
+
+    const offer = await screen.findByTestId('academic-verify')
+    expect(offer).toHaveTextContent(/sign in with your university google account/i)
+    expect(screen.getByRole('link', { name: /@/ })).toHaveAttribute(
+      'href',
+      expect.stringMatching(/^mailto:.*subject=Academic%20plan$/),
+    )
+    expect(screen.queryByRole('button', { name: /academic/i })).not.toBeInTheDocument()
+  })
+
+  it('checks out Academic monthly for a verified university address where it is sold', async () => {
+    mockStatus(status({ academic_open: true, academic_eligible: true }))
+    render(<BillingSettingsPage />)
+    const button = await screen.findByRole('button', { name: /choose academic/i })
+    expect(button).toHaveTextContent(priceLabel(planFor('academic')))
+
+    const checkout = jest.fn().mockResolvedValue({ ok: false, status: 503, json: jest.fn().mockResolvedValue({}) })
+    global.fetch = checkout
+    fireEvent.click(button)
+
+    await waitFor(() => expect(checkout).toHaveBeenCalled())
+    expect(JSON.parse(checkout.mock.calls[0][1].body)).toMatchObject({ tier: 'academic', interval: 'month' })
+  })
+
+  it('offers no Academic checkout to an eligible account where Academic is not sold', async () => {
+    mockStatus(status({ academic_open: false, academic_eligible: true }))
+
+    render(<BillingSettingsPage />)
+
+    expect(await screen.findByTestId('academic-soon')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /academic/i })).not.toBeInTheDocument()
   })
 
   it.each([
