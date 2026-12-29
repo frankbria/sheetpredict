@@ -184,6 +184,101 @@ class TestCheckout:
 
         assert response.status_code == 503
 
+    def _capture_session(self, monkeypatch) -> dict:
+        """Stand in for Stripe's Session.create and keep what it was called with."""
+        captured: dict = {}
+
+        def _fake_create(**kwargs):
+            captured.update(kwargs)
+            return {"id": "cs_1", "url": "https://checkout.stripe.test/cs_1"}
+
+        session = type("Sess", (), {"create": staticmethod(_fake_create)})
+        monkeypatch.setattr(
+            stripe_client,
+            "_client",
+            lambda: type("S", (), {"checkout": type("C", (), {"Session": session})}),
+        )
+        return captured
+
+    @pytest.mark.parametrize(
+        ("tier", "interval", "setting", "price"),
+        [
+            ("pro", "month", "STRIPE_PRICE_PRO", "price_pro"),
+            ("pro", "year", "STRIPE_PRICE_PRO_ANNUAL", "price_pro_year"),
+            ("team", "month", "STRIPE_PRICE_TEAM", "price_team"),
+        ],
+    )
+    async def test_each_plan_and_interval_charges_its_own_price(
+        self, async_authorized_client, setup_database, monkeypatch, tier, interval, setting, price
+    ):
+        monkeypatch.setattr(settings, setting, price, raising=False)
+        captured = self._capture_session(monkeypatch)
+
+        response = await async_authorized_client.post(
+            CHECKOUT,
+            json={
+                "tier": tier,
+                "interval": interval,
+                "success_url": "http://localhost:3000/ok",
+                "cancel_url": "http://localhost:3000/no",
+            },
+        )
+
+        assert response.status_code == 200
+        assert captured["line_items"] == [{"price": price, "quantity": 1}]
+
+    @pytest.mark.parametrize("tier", ["team", "academic", "enterprise"])
+    async def test_only_pro_is_sold_yearly(
+        self, async_authorized_client, setup_database, tier
+    ):
+        response = await async_authorized_client.post(
+            CHECKOUT,
+            json={
+                "tier": tier,
+                "interval": "year",
+                "success_url": "http://localhost:3000/ok",
+                "cancel_url": "http://localhost:3000/no",
+            },
+        )
+
+        assert response.status_code == (403 if tier == "academic" else 422)
+
+    async def test_academic_is_refused_until_verification_exists(
+        self, async_authorized_client, setup_database, monkeypatch
+    ):
+        """A priced Academic plan is still not sold: anyone could buy $8 instead of $29."""
+        monkeypatch.setattr(settings, "STRIPE_PRICE_ACADEMIC", "price_acad", raising=False)
+        captured = self._capture_session(monkeypatch)
+
+        response = await async_authorized_client.post(
+            CHECKOUT,
+            json={
+                "tier": "academic",
+                "success_url": "http://localhost:3000/ok",
+                "cancel_url": "http://localhost:3000/no",
+            },
+        )
+
+        assert response.status_code == 403
+        assert captured == {}
+
+    async def test_an_unpriced_yearly_pro_is_503(
+        self, async_authorized_client, setup_database, monkeypatch
+    ):
+        monkeypatch.setattr(settings, "STRIPE_PRICE_PRO_ANNUAL", None, raising=False)
+
+        response = await async_authorized_client.post(
+            CHECKOUT,
+            json={
+                "tier": "pro",
+                "interval": "year",
+                "success_url": "http://localhost:3000/ok",
+                "cancel_url": "http://localhost:3000/no",
+            },
+        )
+
+        assert response.status_code == 503
+
     async def test_the_session_carries_both_tenant_markers(
         self, async_authorized_client, setup_database, monkeypatch
     ):

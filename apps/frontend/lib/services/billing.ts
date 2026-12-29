@@ -12,8 +12,8 @@ import { getAuthToken } from '@/lib/auth-helpers'
 // source (#475) so the public pricing page and this client cannot disagree.
 // `-1` is passed through rather than omitted so the UI can tell "unlimited"
 // from "not reported".
-export { UNLIMITED, type PlanTier } from '@/lib/billing/plans'
-import type { PlanTier } from '@/lib/billing/plans'
+export { UNLIMITED, type BillingInterval, type PlanTier } from '@/lib/billing/plans'
+import type { BillingInterval, PlanTier } from '@/lib/billing/plans'
 
 /** Checkout confirmation (#767 AC4): how often and how many times the billing
  * page asks whether the Stripe webhook has landed before saying "refresh". */
@@ -51,11 +51,17 @@ async function authorizedFetch(path: string, init?: RequestInit) {
 export const BillingService = {
   getStatus: (): Promise<BillingStatus> => authorizedFetch('/billing/status'),
 
-  startCheckout: (tier: PlanTier): Promise<{ url: string }> =>
+  /**
+   * Start a Stripe checkout. The backend accepts `interval: 'year'` only for Pro
+   * (422 otherwise), refuses Academic until verification exists (403), and answers
+   * 503 when the tier's price is not configured.
+   */
+  startCheckout: (tier: PlanTier, interval: BillingInterval = 'month'): Promise<{ url: string }> =>
     authorizedFetch('/billing/checkout', {
       method: 'POST',
       body: JSON.stringify({
         tier,
+        interval,
         // Absolute, because Stripe redirects the browser back here itself.
         success_url: `${window.location.origin}/settings/billing?checkout=success`,
         cancel_url: `${window.location.origin}/settings/billing?checkout=cancelled`,

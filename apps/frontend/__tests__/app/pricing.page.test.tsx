@@ -16,9 +16,11 @@ import {
   METRIC_LABELS,
   PLANS,
   UNLIMITED,
+  annualPriceLabel,
   limitLabel,
   planFor,
   priceLabel,
+  storageLabel,
   type Metric,
 } from '@/lib/billing/plans';
 
@@ -33,15 +35,67 @@ describe('Pricing page', () => {
 
   it('lists every tier with its price and every metered limit from the shared source (AC1, AC2)', () => {
     render(<PricingPage />);
-    expect(PLANS.length).toBe(3);
+    expect(PLANS.map((p) => p.tier)).toEqual(['free', 'pro', 'academic', 'team', 'enterprise']);
     for (const plan of PLANS) {
-      const card = screen.getByRole('region', { name: new RegExp(`^${plan.name}$`, 'i') });
+      const card = screen.getByRole('region', { name: plan.name });
       expect(within(card).getByText(priceLabel(plan))).toBeInTheDocument();
       for (const metric of METRICS) {
         const row = within(card).getByText(METRIC_LABELS[metric]).closest('li')!;
         expect(row).toHaveTextContent(limitLabel(plan.limits[metric]));
       }
+      const storage = within(card).getByText('Storage').closest('li')!;
+      expect(storage).toHaveTextContent(storageLabel(plan.storage_mb));
     }
+  });
+
+  it('labels storage in the unit people read', () => {
+    expect(storageLabel(500)).toBe('500 MB');
+    expect(storageLabel(10240)).toBe('10 GB');
+    expect(storageLabel(51200)).toBe('50 GB');
+    expect(storageLabel(UNLIMITED)).toBe('Unlimited');
+  });
+
+  it('advertises no deployed-model cap, which serving does not enforce', () => {
+    render(<PricingPage />);
+    expect(screen.queryByText(/deployed models|api endpoints/i)).not.toBeInTheDocument();
+  });
+
+  it('shows Pro monthly and yearly, and only Pro has a yearly price', () => {
+    render(<PricingPage />);
+    const pro = planFor('pro');
+    expect(annualPriceLabel(pro)).toBe(`$${pro.price_usd_per_year} / year`);
+    const card = screen.getByRole('region', { name: /^pro$/i });
+    expect(within(card).getByText(priceLabel(pro))).toBeInTheDocument();
+    expect(within(card).getByText(`or ${annualPriceLabel(pro)}`)).toBeInTheDocument();
+    expect(screen.getAllByText(/\/ year/)).toHaveLength(1);
+    expect(card.className).toContain('border-primary');
+  });
+
+  it('renders each tier note under its price', () => {
+    render(<PricingPage />);
+    for (const plan of PLANS.filter((p) => p.note !== null)) {
+      const card = screen.getByRole('region', { name: plan.name });
+      expect(within(card).getByText(plan.note!)).toBeInTheDocument();
+    }
+    const team = screen.getByRole('region', { name: planFor('team').name });
+    expect(within(team).getByText(/multiple users/i)).toBeInTheDocument();
+  });
+
+  it('sends Team visitors to sign in, landing on the billing page', () => {
+    render(<PricingPage />);
+    const team = screen.getByRole('region', { name: planFor('team').name });
+    expect(within(team).getByRole('link', { name: /choose team/i })).toHaveAttribute(
+      'href',
+      `/auth/signin?callbackUrl=${encodeURIComponent('/settings/billing')}`,
+    );
+  });
+
+  it('cannot sell Academic yet: no link, a plain "Available soon" (verification is not built)', () => {
+    render(<PricingPage />);
+    const card = screen.getByRole('region', { name: /^academic$/i });
+    expect(within(card).queryByRole('link')).not.toBeInTheDocument();
+    expect(within(card).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(card).getByText(/available soon/i)).toBeInTheDocument();
   });
 
   it('renders an unlimited limit as the word, never as -1', () => {
@@ -92,5 +146,6 @@ describe('Pricing page', () => {
     expect(screen.getByRole('link', { name: /refund policy/i })).toHaveAttribute('href', '/legal/terms#refunds');
     expect(screen.getByRole('link', { name: /terms of service/i })).toHaveAttribute('href', '/legal/terms');
     expect(screen.getByText(new RegExp(`${COMPANY.refundWindowDays}-day`, 'i'))).toBeInTheDocument();
+    expect(screen.getByText(/renew monthly or yearly, depending on the billing interval/i)).toBeInTheDocument();
   });
 });

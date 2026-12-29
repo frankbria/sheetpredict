@@ -3,7 +3,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import BillingSettingsPage from '@/app/settings/billing/page'
 import { UNLIMITED } from '@/lib/services/billing'
-import { planFor, priceLabel } from '@/lib/billing/plans'
+import { annualPriceLabel, planFor, priceLabel } from '@/lib/billing/plans'
 
 /**
  * Plan & usage page (#365).
@@ -32,7 +32,7 @@ const AUTHENTICATED = {
   status: 'authenticated' as const,
 }
 
-const status = (overrides = {}) => ({
+const status = (overrides: object = {}) => ({
   configured: true,
   tier: 'free' as const,
   status: null,
@@ -121,6 +121,58 @@ describe('Plan & usage', () => {
     const button = await screen.findByRole('button', { name: /upgrade to pro/i })
     expect(button).toHaveTextContent(priceLabel(planFor('pro')))
     expect(screen.getByRole('link', { name: /compare plans/i })).toHaveAttribute('href', '/pricing')
+  })
+
+  it('lets a free user choose Pro monthly, Pro yearly or Team, and shows Academic as not yet available', async () => {
+    mockStatus(status())
+
+    render(<BillingSettingsPage />)
+
+    const monthly = await screen.findByRole('button', { name: /upgrade to pro/i })
+    expect(monthly).toHaveTextContent(priceLabel(planFor('pro')))
+    expect(screen.getByRole('button', { name: /pro, billed yearly/i })).toHaveTextContent(
+      annualPriceLabel(planFor('pro'))!
+    )
+    expect(screen.getByRole('button', { name: /choose team/i })).toHaveTextContent(
+      priceLabel(planFor('team'))
+    )
+    // Academic verification is not built and its checkout answers 403: no button.
+    expect(screen.queryByRole('button', { name: /academic/i })).not.toBeInTheDocument()
+    expect(screen.getByTestId('academic-soon')).toHaveTextContent(/available soon/i)
+    expect(screen.getByText(/renew monthly or yearly/i)).toBeInTheDocument()
+  })
+
+  it.each([
+    [/upgrade to pro/i, 'pro', 'month'],
+    [/pro, billed yearly/i, 'pro', 'year'],
+    [/choose team/i, 'team', 'month'],
+  ])('checks out %s as tier %s, interval %s', async (name, tier, interval) => {
+    mockStatus(status())
+    render(<BillingSettingsPage />)
+    const button = await screen.findByRole('button', { name })
+
+    const checkout = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: jest.fn().mockResolvedValue({}),
+    })
+    global.fetch = checkout
+    fireEvent.click(button)
+
+    await waitFor(() => expect(checkout).toHaveBeenCalled())
+    const [url, init] = checkout.mock.calls[0]
+    expect(url).toMatch(/\/billing\/checkout$/)
+    expect(JSON.parse(init.body)).toMatchObject({ tier, interval })
+  })
+
+  it.each(['academic', 'team'] as const)('renders a %s subscriber by name, with the portal', async (tier) => {
+    mockStatus(status({ tier, status: 'active' }))
+
+    render(<BillingSettingsPage />)
+
+    expect(await screen.findByText(planFor(tier).name)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /manage subscription/i })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /upgrade|choose/i })).not.toBeInTheDocument()
   })
 
   // #474 AC3: ENTERPRISE is sold sales-led, not self-serve. The tier must not be

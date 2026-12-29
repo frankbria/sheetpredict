@@ -127,6 +127,8 @@ def _announce_configuration() -> None:
         logger.info("Billing: Stripe configured")
     else:
         logger.warning("Billing: %s", billing_warning)
+    if stripe_client.is_configured() and (unpriced := stripe_client.unpriced_plans()):
+        logger.info("Billing: not for sale until priced (unset: %s)", ", ".join(unpriced))
 
     # Mail is optional too (#494), and a job that notifies nobody is just as silent.
     logger.info("Email: %s", email_service.configuration_warning() or "Resend configured")

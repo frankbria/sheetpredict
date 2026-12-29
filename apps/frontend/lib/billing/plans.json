@@ -5,19 +5,71 @@
       "tier": "free",
       "name": "Free",
       "price_usd_per_month": 0,
-      "limits": { "training_runs": 5, "predictions": 1000, "uploads": 10, "ai_calls": 30 }
+      "price_usd_per_year": null,
+      "limits": {
+        "training_runs": 5,
+        "predictions": 1000,
+        "uploads": 10,
+        "ai_calls": 30
+      },
+      "storage_mb": 500,
+      "note": null
     },
     {
       "tier": "pro",
       "name": "Pro",
-      "price_usd_per_month": 49,
-      "limits": { "training_runs": 100, "predictions": 100000, "uploads": 200, "ai_calls": 400 }
+      "price_usd_per_month": 29,
+      "price_usd_per_year": 249,
+      "limits": {
+        "training_runs": 50,
+        "predictions": 25000,
+        "uploads": 100,
+        "ai_calls": 300
+      },
+      "storage_mb": 10240,
+      "note": null
+    },
+    {
+      "tier": "academic",
+      "name": "Academic",
+      "price_usd_per_month": 8,
+      "price_usd_per_year": null,
+      "limits": {
+        "training_runs": 25,
+        "predictions": 25000,
+        "uploads": 100,
+        "ai_calls": 300
+      },
+      "storage_mb": 10240,
+      "note": "For university researchers and students, verified through your university sign-in."
+    },
+    {
+      "tier": "team",
+      "name": "Team / API",
+      "price_usd_per_month": 99,
+      "price_usd_per_year": null,
+      "limits": {
+        "training_runs": 250,
+        "predictions": 250000,
+        "uploads": 500,
+        "ai_calls": 1000
+      },
+      "storage_mb": 51200,
+      "note": "One login today. Multiple users on one account are coming later."
     },
     {
       "tier": "enterprise",
       "name": "Enterprise",
       "price_usd_per_month": null,
-      "limits": { "training_runs": -1, "predictions": -1, "uploads": -1, "ai_calls": 5000 }
+      "price_usd_per_year": null,
+      "limits": {
+        "training_runs": -1,
+        "predictions": -1,
+        "uploads": -1,
+        "ai_calls": 5000
+      },
+      "storage_mb": -1,
+      "note": null
     }
   ]
 }

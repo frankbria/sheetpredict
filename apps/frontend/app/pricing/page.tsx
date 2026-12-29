@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import type React from 'react'
 import Link from 'next/link'
 import { PublicNav } from '@/components/PublicNav'
 import { COMPANY } from '@/lib/legal/company'
@@ -6,10 +7,13 @@ import {
   METRIC_LABELS,
   PERIOD,
   PLANS,
+  annualPriceLabel,
   limitLabel,
   priceLabel,
+  storageLabel,
   type Metric,
   type Plan,
+  type PlanTier,
 } from '@/lib/billing/plans'
 
 /**
@@ -30,65 +34,105 @@ export const metadata: Metadata = {
 
 const METRICS = Object.keys(METRIC_LABELS) as Metric[]
 
+/** The rows a card lists: the four metered quotas, then storage. */
+function planRows(plan: Plan): { label: string; value: string }[] {
+  return [
+    ...METRICS.map((metric) => ({ label: METRIC_LABELS[metric], value: limitLabel(plan.limits[metric]) })),
+    { label: 'Storage', value: storageLabel(plan.storage_mb) },
+  ]
+}
+
+/** The yearly price as a list of zero or one, for a tier sold yearly too. */
+const yearlyPrices = (plan: Plan): string[] => [annualPriceLabel(plan)].filter((p) => p !== null)
+
+/** The note as a list of zero or one. */
+const notes = (plan: Plan): string[] => [plan.note].filter((n) => n !== null)
+
+/** Pro is the highlighted card. */
+const BORDER: Record<PlanTier, string> = {
+  free: 'border-border',
+  pro: 'border-primary',
+  academic: 'border-border',
+  team: 'border-border',
+  enterprise: 'border-border',
+}
+
 function TierCard({ plan }: { plan: Plan }) {
   const headingId = `plan-${plan.tier}`
   return (
     <section
       aria-labelledby={headingId}
-      className={`flex flex-col rounded-lg border bg-card p-6 text-card-foreground shadow-sm ${
-        plan.tier === 'pro' ? 'border-primary' : 'border-border'
-      }`}
+      className={`flex flex-col rounded-lg border bg-card p-6 text-card-foreground shadow-sm ${BORDER[plan.tier]}`}
     >
       <h2 id={headingId} className="text-lg font-semibold">
         {plan.name}
       </h2>
       <p className="mt-2 text-2xl font-bold">{priceLabel(plan)}</p>
+      {yearlyPrices(plan).map((price) => (
+        <p key={price} className="mt-1 text-sm font-medium text-muted-foreground">
+          {`or ${price}`}
+        </p>
+      ))}
+      {notes(plan).map((note) => (
+        <p key={note} className="mt-2 text-sm text-muted-foreground">
+          {note}
+        </p>
+      ))}
       <ul className="mt-6 flex-1 space-y-2 text-sm">
-        {METRICS.map((metric) => (
-          <li key={metric} className="flex items-baseline justify-between gap-4">
-            <span className="text-muted-foreground">{METRIC_LABELS[metric]}</span>
-            <span className="font-medium tabular-nums">{limitLabel(plan.limits[metric])}</span>
+        {planRows(plan).map((row) => (
+          <li key={row.label} className="flex items-baseline justify-between gap-4">
+            <span className="text-muted-foreground">{row.label}</span>
+            <span className="font-medium tabular-nums">{row.value}</span>
           </li>
         ))}
       </ul>
-      <TierAction plan={plan} />
+      {TIER_ACTIONS[plan.tier]}
     </section>
   )
 }
 
-function TierAction({ plan }: { plan: Plan }) {
-  const cta =
-    'mt-6 inline-flex items-center justify-center rounded-md px-4 py-2 text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring'
-  if (plan.tier === 'enterprise') {
-    return (
-      <a
-        href={`mailto:${COMPANY.supportEmail}?subject=Enterprise%20plan`}
-        className={`${cta} border border-border bg-background hover:bg-muted`}
-      >
-        Contact us
-      </a>
-    )
-  }
-  if (plan.tier === 'pro') {
-    return (
-      <Link
-        href={`/auth/signin?callbackUrl=${encodeURIComponent('/settings/billing')}`}
-        className={`${cta} bg-primary text-primary-foreground hover:bg-primary/90`}
-      >
-        Upgrade to Pro
-      </Link>
-    )
-  }
-  return (
-    <Link href="/auth/signin" className={`${cta} border border-border bg-background hover:bg-muted`}>
+const CTA =
+  'mt-6 inline-flex items-center justify-center rounded-md px-4 py-2 text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring'
+const SIGN_IN_TO_BILLING = `/auth/signin?callbackUrl=${encodeURIComponent('/settings/billing')}`
+
+/**
+ * What each card offers. Academic cannot be bought yet: the university sign-in
+ * that verifies it is not built, and the backend refuses its checkout (403).
+ */
+const TIER_ACTIONS: Record<PlanTier, React.ReactNode> = {
+  free: (
+    <Link href="/auth/signin" className={`${CTA} border border-border bg-background hover:bg-muted`}>
       Get started
     </Link>
-  )
+  ),
+  pro: (
+    <Link href={SIGN_IN_TO_BILLING} className={`${CTA} bg-primary text-primary-foreground hover:bg-primary/90`}>
+      Upgrade to Pro
+    </Link>
+  ),
+  academic: (
+    <p className={`${CTA} border border-dashed border-border text-muted-foreground`}>
+      Available soon
+    </p>
+  ),
+  team: (
+    <Link href={SIGN_IN_TO_BILLING} className={`${CTA} border border-border bg-background hover:bg-muted`}>
+      Choose Team
+    </Link>
+  ),
+  enterprise: (
+    <a
+      href={`mailto:${COMPANY.supportEmail}?subject=Enterprise%20plan`}
+      className={`${CTA} border border-border bg-background hover:bg-muted`}
+    >
+      Contact us
+    </a>
+  ),
 }
 
 export default function PricingPage() {
   return (
-    <div className="w-full max-w-5xl mx-auto px-6 pt-10 pb-20 text-foreground">
+    <div className="@container w-full max-w-7xl mx-auto px-6 pt-10 pb-20 text-foreground">
       <PublicNav />
       <h1 className="mt-8 text-3xl font-bold">Pricing</h1>
       <p className="mt-2 max-w-3xl text-muted-foreground">
@@ -97,7 +141,7 @@ export default function PricingPage() {
         much of each you can do per {PERIOD}.
       </p>
 
-      <div className="mt-8 grid gap-6 md:grid-cols-3">
+      <div className="mt-8 grid gap-6 @2xl:grid-cols-2 @4xl:grid-cols-3 @6xl:grid-cols-5">
         {PLANS.map((plan) => (
           <TierCard key={plan.tier} plan={plan} />
         ))}
@@ -120,7 +164,8 @@ export default function PricingPage() {
       </section>
 
       <p className="mt-8 max-w-3xl text-sm text-muted-foreground">
-        Subscriptions renew monthly until cancelled, with a {COMPANY.refundWindowDays}-day
+        Subscriptions renew monthly or yearly, depending on the billing interval you choose, until
+        cancelled, with a {COMPANY.refundWindowDays}-day
         money-back window on your first paid charge. See the{' '}
         <Link href="/legal/terms#refunds" className="text-primary hover:underline">
           refund policy

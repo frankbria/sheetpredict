@@ -20,10 +20,11 @@ Read-only without `--apply`. Reports counts and exception class names only (no
 user ids, no Stripe ids), because the scheduled run's output lands in a public
 issue.
 
-Without `STRIPE_PRICE_ENTERPRISE` (unset wherever no sales-led deal is sold
-through checkout, ADR-003) the tier is left alone and only status and period end
-are repaired: an unmatched price resolves to PRO, so a tier rewrite would
-downgrade any ENTERPRISE customer.
+Unless every price in `stripe_client.PRICE_SETTINGS` is set (`STRIPE_PRICE_ENTERPRISE`
+is unset wherever no sales-led deal is sold through checkout, ADR-003) the tier is
+left alone and only status and period end are repaired: an unmatched price resolves
+to PRO, so a tier rewrite would move any ENTERPRISE, TEAM or ACADEMIC customer whose
+price is not configured to PRO.
 
 Rows are read at most `CONCURRENT_READS` at a time, and a read Stripe answers
 with a rate limit, a network failure or a 5xx is retried after each of
@@ -601,9 +602,11 @@ async def reconcile(
     # Defence in depth behind `main()`'s check: this is the tested entry point and
     # can be called directly, and the failure it guards against rewrites paying
     # customers' tiers with no error.
-    tiers_resolvable = bool(
-        stripe_client.setting("STRIPE_PRICE_PRO")
-        and stripe_client.setting("STRIPE_PRICE_ENTERPRISE")
+    # Every plan's price, not just PRO and ENTERPRISE: an unmatched price resolves
+    # to PRO, so one unset price (ACADEMIC, TEAM, PRO's yearly) would rewrite that
+    # plan's customers to PRO.
+    tiers_resolvable = all(
+        stripe_client.setting(name) for name in stripe_client.PRICE_SETTINGS.values()
     )
     if not tiers_resolvable:
         print("STRIPE_PRICE_* unset: reconciling status and period end only.")

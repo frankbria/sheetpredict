@@ -46,7 +46,7 @@ def default_plans():
     PLAN_* override — in which case the comparison is meaningless, so skip rather
     than reload (a reload swaps the dataclass, breaking every by-name import)."""
     overrides = sorted(
-        k for k in os.environ if re.match(r"PLAN_(FREE|PRO|ENTERPRISE)_", k)
+        k for k in os.environ if re.match(r"PLAN_(FREE|PRO|ACADEMIC|TEAM|ENTERPRISE)_", k)
     )
     if overrides:
         pytest.skip(f"PLAN_* overrides set in this process: {overrides}")
@@ -98,7 +98,7 @@ def test_no_deploy_surface_overrides_the_plan_limits():
     for path in _deploy_surfaces():
         rel = path.relative_to(REPO).as_posix()
         for i, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
-            if re.search(r"\bPLAN_(FREE|PRO|ENTERPRISE)_[A-Z_]+\s*[:=]", line):
+            if re.search(r"\bPLAN_(FREE|PRO|ACADEMIC|TEAM|ENTERPRISE)_[A-Z_]+\s*[:=]", line):
                 if rel in _SANCTIONED:
                     sanctioned_seen.add(rel)
                 else:
@@ -147,6 +147,8 @@ def test_adr_limit_parse_is_anchored_on_the_table_header():
         "| Tier | Price | training_runs | predictions | uploads | ai_calls |\n|---|---|---|---|---|---|\n"
         "| FREE | $0 | 5 | 1 000 | 10 | 30 |\n"
         "| PRO | $49 / month | 100 | 50,000 | 500 | 1 000 |\n"
+        "| ACADEMIC | $8 / month | 25 | 25 000 | 100 | 300 |\n"
+        "| TEAM | $99 / month | 250 | 250 000 | 500 | 1 000 |\n"
         "| ENTERPRISE | contact us | unlimited | unlimited | unlimited | 20 000 |\n"
     )
 
@@ -156,3 +158,43 @@ def test_adr_limit_parse_is_anchored_on_the_table_header():
     assert limits[PlanTier.PRO]["predictions"] == 50000
     assert limits[PlanTier.ENTERPRISE]["uploads"] == plans.UNLIMITED
     assert limits[PlanTier.ENTERPRISE]["ai_calls"] == 20000
+
+
+def _storage_bytes(cell: str) -> int:
+    """`500 MB` / `10 GB` / `unlimited`, as the amended decision table writes them."""
+    if cell.lower() == "unlimited":
+        return plans.UNLIMITED
+    number, unit = cell.split()
+    return int(number) * {"MB": 1024**2, "GB": 1024**3}[unit]
+
+
+@pytest.mark.unit
+def test_storage_caps_match_the_adr(default_plans):
+    """The storage column (2026-12-29 amendment) is the code's `storage_bytes`."""
+    for tier, cells in decision_rows().items():
+        assert default_plans.PLAN_LIMITS[tier].storage_bytes == _storage_bytes(cells[5]), tier
+
+
+@pytest.mark.unit
+def test_every_paid_self_serve_tier_has_a_storage_cap(default_plans):
+    """S3 cannot grow without bound: only sales-led ENTERPRISE is uncapped."""
+    for tier in PlanTier:
+        capped = default_plans.PLAN_LIMITS[tier].storage_bytes != plans.UNLIMITED
+        assert capped == (tier != PlanTier.ENTERPRISE), tier
+
+
+@pytest.mark.unit
+def test_a_later_decision_table_supersedes_an_earlier_one():
+    """An amendment's table wins; the one it supersedes stays in the file."""
+    rows = "| FREE | $0 | {n} | 1 | 1 | 1 |\n| PRO | $1 | 1 | 1 | 1 | 1 |\n| ACADEMIC | $1 | 1 | 1 | 1 | 1 |\n| TEAM | $1 | 1 | 1 | 1 | 1 |\n| ENTERPRISE | contact us | 1 | 1 | 1 | 1 |\n"
+    header = "| Tier | Price | training_runs | predictions | uploads | ai_calls |\n|---|---|---|---|---|---|\n"
+    text = header + rows.format(n=5) + "\n## Amendment\n\n" + header + rows.format(n=7)
+    assert _adr_limits(text)[PlanTier.FREE]["training_runs"] == 7
+
+
+@pytest.mark.unit
+def test_an_upgrade_is_offered_where_a_self_serve_plan_lifts_the_limit():
+    """FREE goes to PRO, PRO and ACADEMIC to TEAM; TEAM's only step up is
+    sales-led ENTERPRISE, and ENTERPRISE has none."""
+    offered = {tier for tier in PlanTier if plans.upgrade_available(tier)}
+    assert offered == {PlanTier.FREE, PlanTier.PRO, PlanTier.ACADEMIC}

@@ -35,7 +35,7 @@ def _adr_prices(text: str | None = None) -> dict[PlanTier, int | None]:
 @pytest.fixture
 def pricing_source():
     overrides = sorted(
-        k for k in os.environ if re.match(r"PLAN_(FREE|PRO|ENTERPRISE)_", k)
+        k for k in os.environ if re.match(r"PLAN_(FREE|PRO|ACADEMIC|TEAM|ENTERPRISE)_", k)
     )
     if overrides:
         pytest.skip(f"PLAN_* overrides set in this process: {overrides}")
@@ -85,10 +85,34 @@ def test_adr_price_parse_is_anchored_on_the_table_header():
         "| Tier | ai_calls | uploads |\n|---|---|---|\n"
         "| FREE | $3.60 | $1.20 |\n| PRO | $48 | $24 |\n| ENTERPRISE | $600 | per deal |\n\n"
         "| Tier | Price | training_runs |\n|---|---|---|\n"
-        "| FREE | $0 | 5 |\n| PRO | $49 / month | 100 |\n| ENTERPRISE | contact us | unlimited |\n"
+        "| FREE | $0 | 5 |\n| PRO | $49 / month | 100 |\n| ACADEMIC | $8 / month | 25 |\n"
+        "| TEAM | $99 / month | 250 |\n| ENTERPRISE | contact us | unlimited |\n"
     )
     assert _adr_prices(reordered) == {
         PlanTier.FREE: 0,
         PlanTier.PRO: 49,
+        PlanTier.ACADEMIC: 8,
+        PlanTier.TEAM: 99,
         PlanTier.ENTERPRISE: None,
     }
+
+
+@pytest.mark.unit
+def test_published_storage_equals_the_enforced_storage(pricing_source):
+    """The storage the page states is the cap `storage.py` enforces (in MB)."""
+    for tier in PlanTier:
+        limit = plans.PLAN_LIMITS[tier].storage_bytes
+        expected = plans.UNLIMITED if limit == plans.UNLIMITED else limit // (1024 * 1024)
+        assert pricing_source[tier]["storage_mb"] == expected, tier.name
+
+
+@pytest.mark.unit
+def test_only_pro_has_a_yearly_price_and_it_is_the_adr_price(pricing_source):
+    """The yearly price is in the ADR's price cell (`$29 / month or $249 / year`)
+    and is the one interval checkout sells besides monthly."""
+    cell = decision_rows()[PlanTier.PRO][0]
+    yearly = int(re.search(r"\$\s*(\d+)\s*/\s*year", cell).group(1))
+    assert pricing_source[PlanTier.PRO]["price_usd_per_year"] == yearly
+    for tier in PlanTier:
+        if tier != PlanTier.PRO:
+            assert pricing_source[tier]["price_usd_per_year"] is None, tier.name

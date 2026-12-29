@@ -81,6 +81,10 @@ class PlanTier(str, Enum):
 
     FREE = "free"
     PRO = "pro"
+    #: Pro's quotas with fewer training runs, for verified university accounts.
+    ACADEMIC = "academic"
+    #: Higher quotas and more deployed models; one login until seats exist.
+    TEAM = "team"
     ENTERPRISE = "enterprise"
 
 

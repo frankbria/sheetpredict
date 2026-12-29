@@ -14,10 +14,9 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Suspense, useEffect, useState } from 'react'
-import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { COMPANY } from '@/lib/legal/company'
-import { METRIC_LABELS as PLAN_METRIC_LABELS, planFor, priceLabel, tierName } from '@/lib/billing/plans'
+import { METRIC_LABELS as PLAN_METRIC_LABELS, tierName } from '@/lib/billing/plans'
+import { PlanActions } from '@/components/billing/PlanActions'
 
 const METRIC_LABELS: Record<string, string> = PLAN_METRIC_LABELS
 
@@ -235,61 +234,7 @@ function BillingSettings() {
         </Alert>
       )}
 
-      {!status.configured ? (
-        // Not an error state. The free invite-only beta runs exactly like this,
-        // and saying so is better than showing a button that cannot work.
-        <Alert>
-          <AlertDescription>
-            Paid plans are not enabled on this deployment. You are on the Free tier
-            with the limits shown above.
-          </AlertDescription>
-        </Alert>
-      ) : status.tier === 'free' ? (
-        <div className="space-y-2">
-          {/* The price is on the button that starts the charge (#475 AC3), from
-              the same source the public pricing page renders. */}
-          <Button disabled={redirecting} onClick={() => go(() => BillingService.startCheckout('pro'))}>
-            {redirecting ? 'Redirecting…' : `Upgrade to Pro · ${priceLabel(planFor('pro'))}`}
-          </Button>
-          {/* The terms the charge is made under, at the point of the charge (#473). */}
-          <p className="text-xs text-muted-foreground">
-            <Link href="/pricing" className="text-primary hover:underline">
-              Compare plans
-            </Link>
-            . Subscriptions renew monthly until cancelled. By upgrading you agree to our{' '}
-            <Link href="/legal/terms" className="text-primary hover:underline">
-              Terms of Service
-            </Link>{' '}
-            and{' '}
-            <Link href="/legal/terms#refunds" className="text-primary hover:underline">
-              refund policy
-            </Link>
-            .
-          </p>
-        </div>
-      ) : (
-        <Button
-          variant="outline"
-          disabled={redirecting}
-          onClick={() => go(() => BillingService.openPortal())}
-        >
-          {redirecting ? 'Redirecting…' : 'Manage subscription'}
-        </Button>
-      )}
-
-      {/* ENTERPRISE is sales-led (#474 AC3): a contact link, never a dead tier. */}
-      {status.configured && status.tier !== 'enterprise' && (
-        <p className="text-sm text-muted-foreground">
-          Need unlimited training, predictions and uploads?{' '}
-          <a
-            href={`mailto:${COMPANY.supportEmail}?subject=Enterprise%20plan`}
-            className="text-primary hover:underline"
-          >
-            Contact us
-          </a>{' '}
-          about Enterprise.
-        </p>
-      )}
+      <PlanActions status={status} redirecting={redirecting} go={go} />
     </div>
   )
 }
