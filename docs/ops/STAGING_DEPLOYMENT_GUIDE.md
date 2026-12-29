@@ -394,7 +394,7 @@ scripts/deploy/compose.sh ps
 curl -fsS http://localhost:8010/health/ready   # {"status":"ready",...}; 503 until Mongo answers
 curl -fsS http://localhost:3011 >/dev/null && echo frontend ok
 
-# Per-subsystem probe on fresh connections (Mongo, S3, OpenAI, signups_24h).
+# Per-subsystem probe on fresh connections (Mongo, S3, OpenAI, signups_24h, host_disk).
 # Every line must read healthy; the exit code is the verdict.
 scripts/deploy/compose.sh exec -T backend python -m app.health_probe
 bash scripts/deploy/frontend_probe.sh            # frontend: {"status":"healthy",...}
@@ -454,6 +454,63 @@ scripts/deploy/compose.sh logs -f
 scripts/deploy/compose.sh logs -f backend
 scripts/deploy/compose.sh logs --tail=100 backend
 ```
+
+Each container's log is capped by size, not age (#1301): `docker-compose.deploy.yml`
+gives every service the json-file driver at 20 MB x 5 files, and the oldest lines are
+overwritten as new ones arrive. How far back a log reaches depends on traffic; the
+sizing note in the compose file puts it at about a week of backend requests. `logs`
+reads the rotated files too. The hourly probe's `host_disk` line fails above 85% used
+on the filesystem holding Docker's data (`app/health_probe.py`, `DISK_PATH`), which
+opens the same health issue.
+
+### Investigating a customer report
+
+"X failed at about time T" — work from the box, in the deploy path.
+
+1. **Which container.** An API call (anything under `/api/v1`, uploads, training,
+   predictions, billing webhooks) is `backend`. A page that would not load, or sign-in,
+   is `frontend` (NextAuth runs there). `redis` rarely matters.
+2. **Read the window.** Times are UTC; `--timestamps` adds Docker's own time to each
+   line:
+
+   ```bash
+   scripts/deploy/compose.sh logs --timestamps --since 2026-12-29T14:00:00Z --until 2026-12-29T14:30:00Z backend
+   ```
+
+   If T is older than the log reaches, the lines are gone (see the cap above); Sentry
+   may still hold the error.
+3. **What the backend writes.** Application lines are JSON (`LOG_FORMAT=json`) with
+   `timestamp`, `level`, `logger`, `message`, `request_id` and, for an error,
+   `exception` (the traceback). gunicorn adds one plain-text access line per request
+   (client address, method, path with its query string, status); that line carries no
+   request id.
+4. **By request id.** Every response carries an `X-Request-ID` header
+   (`app/middleware/error_handlers.py`; an inbound one is echoed if it matches
+   `[A-Za-z0-9._-]{1,128}`, otherwise a fresh hex id is minted). A 5xx body is
+   `{"detail": ..., "request_id": "<id>"}`, and a 200 `success: false` body ends
+   `(reference <id>)`. Ask the customer for it, then:
+
+   ```bash
+   scripts/deploy/compose.sh logs --since 24h backend | grep '<id>'
+   ```
+
+   That finds every application line logged while handling the request (the
+   `request_id` field) and the 5xx line, which also names it in its message
+   (`5xx response [request_id=<id>] ...` or `Unhandled exception [request_id=<id>] ...`).
+5. **By user id.** Log lines have no user field. A user id appears only where a message
+   names it (billing events, for example), and the access line shows the ids in the
+   path (dataset, model, job). Find the customer's ids in MongoDB first, then grep for
+   them in the window.
+6. **Sentry.** The backend and frontend report to the project `SENTRY_DSN` names.
+   Backend events are tagged with the environment (`ENVIRONMENT`) and the release (the
+   deployed commit, `APP_VERSION`). ERROR log lines become events, so the 5xx line
+   above, with its `[request_id=<id>]`, is searchable there by the id. The scrubber
+   (`app/observability.py::_scrub_sentry_event`, `send_default_pii=False`) drops the
+   query string, request bodies, cookies and user identity, so search Sentry by
+   request id or time, never by the customer's email. The frontend's scrubber is
+   `lib/observability/sentry.ts::scrubSentryEvent`.
+
+Never paste raw log lines into a public issue: they hold paths, addresses and ids.
 
 ### Restart Services
 

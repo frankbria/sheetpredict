@@ -131,8 +131,8 @@ export default function PrivacyPage() {
         <h2>6. Retention and deletion</h2>
         <p>
           We do not expire your data automatically. Datasets, models and their derived records stay
-          until you remove them or your account is closed. The one exception is the product
-          milestones described above, which are deleted after 13 months.
+          until you remove them or your account is closed. The exceptions are the product
+          milestones described above, which are deleted after 13 months, and server logs (below).
         </p>
         <ul>
           <li>
@@ -154,6 +154,11 @@ export default function PrivacyPage() {
             <strong>Closing your account</strong> — Settings → Close my account cancels your
             subscription, erases your data as above, and deletes your sign-in record and your
             usage counts. Signing in again later starts a new, empty account.
+          </li>
+          <li>
+            <strong>Server logs</strong> — the logs our application writes are kept in size-capped
+            rolling files on our server, and older lines are overwritten as new ones arrive, so how
+            long a line lasts depends on traffic rather than a set number of days.
           </li>
           <li>
             <strong>Backups</strong> — database snapshots (hourly for two days, daily for a week,

@@ -22,6 +22,10 @@ It also counts the accounts created in the last 24 hours (``signups_24h``, #768)
 from the NextAuth ``users`` collection and fails above
 ``SIGNUP_ALERT_THRESHOLD_24H`` — the number that says a signup script is running.
 
+And it fails when the host disk is more than ``DISK_ALERT_PERCENT`` full
+(``host_disk``, #1301): container logs, images and volumes share that disk, and a
+full disk stops the app.
+
 Exit 0 only when every status is ``healthy`` (optionally followed by a
 parenthesised detail). ``not_configured`` is a failure on purpose: staging must
 have S3 and OpenAI (upload is the first product step).
@@ -29,6 +33,7 @@ have S3 and OpenAI (upload is the first product step).
 
 import asyncio
 import os
+import shutil
 import sys
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -51,6 +56,13 @@ OPENAI_MODELS_URL = "https://api.openai.com/v1/models/"
 #: notice periods") is at least six months' notice for a generally available model,
 #: so the alert should open with about three months left to move.
 MODEL_SHUTDOWN_WARNING_DAYS = 90
+#: The probe runs in the backend container, whose root is an overlay2 mount. statfs on
+#: an overlay mount reports its upper layer's filesystem, which is the host filesystem
+#: holding Docker's data root: the one the container logs (json-file), images and
+#: volumes fill. So the container's own ``/`` measures the disk that matters.
+DISK_PATH = "/"
+#: Used share of the disk above which ``host_disk`` is unhealthy (#1301).
+DISK_ALERT_PERCENT = 85
 
 
 async def _fresh_mongo_ping() -> dict[str, Any]:
@@ -157,6 +169,21 @@ def _shutdown_date(response: httpx.Response) -> date | str | None:
         return "unreadable shutdown_date"
 
 
+async def _host_disk() -> dict[str, Any]:
+    """How full the host filesystem holding Docker's data is (see ``DISK_PATH``)."""
+    usage = shutil.disk_usage(DISK_PATH)
+    return {"status": _disk_status(usage.used, usage.free)}
+
+
+def _disk_status(used: int, free: int) -> str:
+    """The verdict for a disk with ``used`` bytes taken and ``free`` available to
+    unprivileged writers, as ``df`` counts it (blocks reserved for root count as
+    neither)."""
+    percent = 100 * used / (used + free) if used + free else 100.0
+    verdict = "healthy" if percent <= DISK_ALERT_PERCENT else "unhealthy"
+    return f"{verdict} ({percent:.0f}% used, alert above {DISK_ALERT_PERCENT}%)"
+
+
 def _is_healthy(status: str) -> bool:
     return status == "healthy" or status.startswith("healthy (")
 
@@ -204,7 +231,7 @@ def _ready_checks(body: dict[str, Any]) -> dict[str, str]:
 
 async def _fresh_statuses() -> dict[str, str]:
     """The checks run in this fresh process (a new Mongo connection, S3, OpenAI, the
-    signup rate). One that raises is ``unreachable``."""
+    signup rate, the host disk). One that raises is ``unreachable``."""
     statuses: dict[str, str] = {}
     fresh = (
         ("mongodb_fresh", _fresh_mongo_ping),
@@ -212,6 +239,7 @@ async def _fresh_statuses() -> dict[str, str]:
         ("openai", check_openai_api),
         ("openai_models", _openai_model_lifecycle),
         ("signups_24h", _signup_rate),
+        ("host_disk", _host_disk),
     )
     for name, check_fn in fresh:
         try:

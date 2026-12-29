@@ -43,8 +43,9 @@ def s3_openai(monkeypatch):
     """Stub the fresh-process checks; the fresh Mongo ping is healthy unless a test
     says otherwise (its own real-connection tests are below)."""
 
-    def _set(s3, openai, mongo=_healthy, signups=_healthy, models=_healthy):
+    def _set(s3, openai, mongo=_healthy, signups=_healthy, models=_healthy, disk=_healthy):
         monkeypatch.setattr(health_probe, "check_s3_access", s3)
+        monkeypatch.setattr(health_probe, "_host_disk", disk)
         monkeypatch.setattr(health_probe, "check_openai_api", openai)
         monkeypatch.setattr(health_probe, "_openai_model_lifecycle", models)
         monkeypatch.setattr(health_probe, "_fresh_mongo_ping", mongo)
@@ -65,6 +66,7 @@ def test_every_subsystem_healthy_exits_zero(s3_openai, capsys):
         "s3: healthy",
         "openai: healthy",
         "openai_models: healthy",
+        "host_disk: healthy",
     ):
         assert line in out
     assert "OK" in out
@@ -427,3 +429,39 @@ def test_a_model_about_to_shut_down_fails_the_probe(s3_openai, capsys):
     out = capsys.readouterr().out
     assert "openai_models: unhealthy (model-a shuts down 2027-01-14)" in out
     assert "FAIL: openai_models" in out
+
+
+# --- #1301: a filling host disk is seen before it stops the app ----------------------
+
+
+@pytest.mark.parametrize(
+    ("used", "free", "expected"),
+    [
+        (85, 15, "healthy (85% used, alert above 85%)"),
+        (86, 14, "unhealthy (86% used, alert above 85%)"),
+        (10, 90, "healthy (10% used, alert above 85%)"),
+        (0, 0, "unhealthy (100% used, alert above 85%)"),
+    ],
+)
+def test_the_disk_verdict_turns_above_the_threshold(used, free, expected):
+    assert health_probe._disk_status(used, free) == expected
+
+
+async def test_the_disk_check_measures_the_real_filesystem():
+    """No stub: the check reads this machine's root filesystem and states a percentage."""
+    status = (await health_probe._host_disk())["status"]
+    import re
+
+    assert re.fullmatch(r"(healthy|unhealthy) \(\d+% used, alert above 85%\)", status), status
+
+
+def test_a_full_disk_fails_the_probe(s3_openai, capsys):
+    async def _full():
+        return {"status": health_probe._disk_status(95, 5)}
+
+    s3_openai(_healthy, _healthy, disk=_full)
+    transport = _ready_transport(200, {"mongodb": {"status": "healthy"}})
+    assert health_probe.main(transport=transport) == 1
+    out = capsys.readouterr().out
+    assert "host_disk: unhealthy (95% used, alert above 85%)" in out
+    assert "FAIL: host_disk" in out
