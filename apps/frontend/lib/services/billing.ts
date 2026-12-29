@@ -28,6 +28,10 @@ export interface BillingStatus {
   current_period_end: string | null
   usage: Record<string, number>
   limits: Record<string, number>
+  /** Whether this deployment sells Academic yet (backend `ACADEMIC_CHECKOUT_ENABLED`). */
+  academic_open?: boolean
+  /** Whether the account's provider-verified address is a university's. */
+  academic_eligible?: boolean
 }
 
 async function authorizedFetch(path: string, init?: RequestInit) {
@@ -53,7 +57,7 @@ export const BillingService = {
 
   /**
    * Start a Stripe checkout. The backend accepts `interval: 'year'` only for Pro
-   * (422 otherwise), refuses Academic until verification exists (403), and answers
+   * (422 otherwise), refuses Academic (403) unless this deployment sells it and the account has a verified university address, and answers
    * 503 when the tier's price is not configured.
    */
   startCheckout: (tier: PlanTier, interval: BillingInterval = 'month'): Promise<{ url: string }> =>

@@ -12,6 +12,7 @@ import { isAdminEmail } from "./lib/admin-allowlist"
 import { assertAuthConfig, assertDatabaseConfig } from "./lib/auth-config"
 import { resolveExtraTestIdentity } from "./lib/test-credentials"
 import { recordAccountCreated } from "./lib/product-events"
+import { recordVerifiedEmail } from "./lib/verified-email"
 import { accountCheckDue, accountExists } from "./lib/account-exists"
 
 // Fail fast (issue #271): in production, refuse to start when OAuth creds or
@@ -163,6 +164,11 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     // was just created. Best-effort; see lib/product-events.ts.
     async createUser({ user }) {
       if (user.id) await recordAccountCreated(client, user.id)
+    },
+    // Academic eligibility: what the provider vouched for on this sign-in
+    // (lib/verified-email.ts). Best-effort, like the telemetry above.
+    async signIn({ user, account, profile }) {
+      await recordVerifiedEmail(client, user.id, account?.provider, profile)
     },
   },
   secret: process.env.NEXTAUTH_SECRET,

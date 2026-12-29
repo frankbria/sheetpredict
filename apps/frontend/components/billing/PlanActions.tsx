@@ -37,9 +37,16 @@ export const UPGRADE_CHOICES: readonly Choice[] = [
 const buttonLabel = (choice: Choice, chosen: string | null, redirecting: boolean): string =>
   redirecting && chosen === choice.key ? 'Redirecting…' : choice.label
 
-function UpgradeOptions({ redirecting, go }: { redirecting: boolean; go: (start: Start) => void }) {
+function UpgradeOptions({
+  status,
+  redirecting,
+  go,
+}: {
+  status: BillingStatus
+  redirecting: boolean
+  go: (start: Start) => void
+}) {
   const [chosen, setChosen] = useState<string | null>(null)
-  const academic = planFor('academic')
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
@@ -57,11 +64,7 @@ function UpgradeOptions({ redirecting, go }: { redirecting: boolean; go: (start:
           </Button>
         ))}
       </div>
-      {/* Academic verification (university sign-in) is not built yet, and the
-          backend refuses its checkout (403): a label, never a button. */}
-      <p className="text-sm text-muted-foreground" data-testid="academic-soon">
-        {`${academic.name} · ${priceLabel(academic)}: Available soon. ${academic.note}`}
-      </p>
+      <AcademicOffer status={status} redirecting={redirecting} go={go} />
       {/* The terms the charge is made under, at the point of the charge (#473). */}
       <p className="text-xs text-muted-foreground">
         <Link href="/pricing" className="text-primary hover:underline">
@@ -80,6 +83,50 @@ function UpgradeOptions({ redirecting, go }: { redirecting: boolean; go: (start:
       </p>
     </div>
   )
+}
+
+type AcademicKind = 'soon' | 'verify' | 'buy'
+
+/**
+ * What a free user is offered of Academic: nothing to buy where this deployment does
+ * not sell it yet, how to qualify where the account has no verified university
+ * address, and the checkout button only where the backend would take it
+ * (`app/billing/academic.py`; checkout answers 403 otherwise).
+ */
+export function academicKind(status: Pick<BillingStatus, 'academic_open' | 'academic_eligible'>): AcademicKind {
+  if (!status.academic_open) return 'soon'
+  return status.academic_eligible ? 'buy' : 'verify'
+}
+
+function AcademicOffer({ status, redirecting, go }: { status: BillingStatus; redirecting: boolean; go: (start: Start) => void }) {
+  const academic = planFor('academic')
+  const label = `${academic.name} · ${priceLabel(academic)}`
+  const offers: Record<AcademicKind, ReactNode> = {
+    soon: (
+      <p className="text-sm text-muted-foreground" data-testid="academic-soon">
+        {`${label}: Available soon. ${academic.note}`}
+      </p>
+    ),
+    verify: (
+      <p className="text-sm text-muted-foreground" data-testid="academic-verify">
+        {`${label}: for students and staff with a university address. Sign in with your university Google account to use it, or write to`}{' '}
+        <a href={`mailto:${COMPANY.supportEmail}?subject=Academic%20plan`} className="text-primary hover:underline">
+          {COMPANY.supportEmail}
+        </a>{' '}
+        if your university&apos;s address is not recognised.
+      </p>
+    ),
+    buy: (
+      <Button
+        variant="outline"
+        disabled={redirecting}
+        onClick={() => go(() => BillingService.startCheckout('academic', 'month'))}
+      >
+        {`Choose ${label}`}
+      </Button>
+    ),
+  }
+  return offers[academicKind(status)]
 }
 
 const manageLabel = (redirecting: boolean): string => (redirecting ? 'Redirecting…' : 'Manage subscription')
@@ -140,7 +187,7 @@ export function PlanActions({
 }) {
   const actions: Record<ActionKind, ReactNode> = {
     off: <PaidPlansOff />,
-    upgrade: <UpgradeOptions redirecting={redirecting} go={go} />,
+    upgrade: <UpgradeOptions status={status} redirecting={redirecting} go={go} />,
     manage: <ManageSubscription redirecting={redirecting} go={go} />,
   }
   const enterprise = { true: <EnterpriseContact />, false: null }
