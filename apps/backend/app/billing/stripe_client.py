@@ -290,9 +290,7 @@ async def retrieve_dispute(dispute_id: str) -> dict[str, Any]:
     """
     stripe = _client()
     try:
-        dispute = await _to_thread(
-            stripe.Dispute.retrieve, dispute_id, expand=["charge"]
-        )
+        dispute = await _to_thread(stripe.Dispute.retrieve, dispute_id, expand=["charge"])
     except Exception as exc:  # noqa: BLE001 - narrowed by re-raise below
         _reraise_provider_error(exc)
     return dispute.to_dict()
