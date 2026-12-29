@@ -21,7 +21,7 @@ You write no code.
 <br>
 
 [![CI](https://github.com/frankbria/sheetpredict/actions/workflows/ci.yml/badge.svg)](https://github.com/frankbria/sheetpredict/actions/workflows/ci.yml)
-[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-2563eb)](LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPL%20v3-2563eb)](LICENSE)
 ![Python 3.13](https://img.shields.io/badge/python-3.13-3776ab?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
 ![Next.js 16](https://img.shields.io/badge/web-Next.js%2016-000000?logo=nextdotjs&logoColor=white)
@@ -52,7 +52,7 @@ ground at every step.
 | 🔁 **Reproducible** | A full version history for your data, undo and redo, and every preparation step exportable as Python. |
 | 📦 **Yours to keep** | Export a trained model as self-contained Python or a Docker bundle, or call it from a secured REST endpoint. |
 | 🛡️ **Safe with real data** | PII is scanned on in-app uploads, the whole workflow runs without an AI key, and one click erases your data. |
-| 🔓 **Open source** | Apache 2.0. Read every line, run it on your own machine, and change it as you like. |
+| 🔓 **Open source** | AGPL-3.0. Read every line, run it on your own machine, and change it as you like. |
 
 ---
 
@@ -143,7 +143,7 @@ Python or a Docker bundle; neither needs SheetPredict to run.
 - **Erasure that means it.** Delete one dataset or everything in your account. Its files, versions,
   models and jobs go with it.
 - **Tamper-evident models.** Trained model artifacts are signed, and checked before they're loaded.
-- **Open source.** Apache 2.0, so you can audit it, self-host it and change it.
+- **Open source.** AGPL-3.0, so you can audit it, self-host it and change it.
 
 ### What it doesn't do yet
 
@@ -261,7 +261,9 @@ If SheetPredict is useful to you, a ⭐ helps other people find it.
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
+Licensed under the [GNU Affero General Public License v3.0 or later](LICENSE). See [NOTICE](NOTICE) for attribution.
+
+If you run a modified copy as a network service, the AGPL asks you to offer its users your source (section 13), as the hosted service does with the "Source" link in its footer. Releases published between 2026-10-16 and 2026-12-28 were licensed under Apache-2.0 and stay so for anyone who took them then.
 
 Copyright © 2025-2026 Noatak Enterprises, LLC, dba Bria Strategy Group
 

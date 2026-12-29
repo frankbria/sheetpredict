@@ -109,4 +109,4 @@ Conventions (route auth, error bodies, S3 keys, erasure, metering) are in the re
 
 ## License
 
-Apache 2.0. See [LICENSE](../../LICENSE) in the repo root.
+AGPL-3.0-or-later. See [LICENSE](../../LICENSE) in the repo root.

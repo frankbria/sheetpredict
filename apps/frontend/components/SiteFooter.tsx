@@ -2,8 +2,8 @@
  * Site-wide footer strip.
  *
  * Carries two things that must be reachable from every page for both signed-in
- * and signed-out visitors: the licence and source link (Apache-2.0; the
- * machine-readable half is the backend `GET /`), and the Terms and Privacy
+ * and signed-out visitors: the AGPL-3.0 §13 offer of Corresponding Source
+ * (the machine-readable half is the backend `GET /`), and the Terms and Privacy
  * Policy links (issue #473) — plus every other public page in `PUBLIC_LINKS`
  * (pricing #475, security and how-it-works #772). The source link is a plain anchor
  * because it leaves the app; the legal links use next/link so they
@@ -26,10 +26,10 @@ export function SiteFooter({ className = '' }: { className?: string }) {
         href={SOURCE_URL}
         target="_blank"
         rel="noopener noreferrer"
-        title="Licensed under the Apache License 2.0. Get the source code."
+        title="This service is licensed under the GNU AGPL v3. Get the source code."
         className="hover:text-foreground hover:underline"
       >
-        Apache-2.0 · Source
+        AGPL-3.0 · Source
       </a>
       {PUBLIC_LINKS.map((link) => (
         <Fragment key={link.href}>
