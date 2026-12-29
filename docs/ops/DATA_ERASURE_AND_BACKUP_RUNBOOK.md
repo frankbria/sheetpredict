@@ -90,6 +90,37 @@ Only is enough for `verify-backup-config.sh`).
 
 ---
 
+## 1c. Closing an account (#1298)
+
+`POST /users/me/close` (Settings → **Close my account**) closes the caller's account, in this order (`app/services/account_closure.py`):
+
+1. cancels the Stripe subscription now. If Stripe refuses, it answers 503 and changes nothing;
+2. runs the `erase_user` cascade above. A manifest with failures stops here and keeps the account, so the person can retry;
+3. deletes `UsageRecord` and `NotificationPreference`;
+4. deletes the NextAuth `users`, `accounts` and `sessions` rows. A later sign-in with the same Google or GitHub identity creates a new user id, so it starts on FREE, empty.
+
+The `Subscription` row stays, cancelled, as the billing record next to the Stripe customer and invoices (Privacy Policy section 6). Other devices are signed out within five minutes: the frontend's `jwt` callback re-checks that the user exists (`lib/account-exists.ts`).
+
+**A closure request by email.** Check that the sender's address is the account's, then find its id and close it from the backend container (the same calls the endpoint makes):
+
+```bash
+docker exec <backend-container> python -c "
+import asyncio
+async def main():
+    from app.main import _connect_database
+    from app.services.account_closure import close_account
+    from app.models.subscription import Subscription
+    await _connect_database()
+    user = await Subscription.get_motor_collection().database['users'].find_one({'email': '<address>'}, {'_id': 1})
+    if user is None: print('no account for that address'); return
+    manifest, cancelled = await close_account(str(user['_id']), reason='closure request by email')
+    print(manifest.status, 'subscription cancelled:', cancelled, manifest.failures)
+asyncio.run(main())
+"
+```
+
+`completed` means closed. `completed_with_residuals` means run it again, since every step is idempotent. A `ClosureBlocked` error means Stripe would not cancel: retry later, or cancel in the Stripe dashboard first and run it again. Reply to the person from the privacy address within 30 days (Privacy Policy section 6).
+
 ## 2. MongoDB Atlas backups (enable in Atlas)
 
 > Enabling is a console/Admin-API action needing real Atlas credentials, so it
@@ -204,5 +235,5 @@ Atlas without API credentials instead of quietly counting them as passes.
   mechanism; the manifest records any residual failures.
 - `POST /users/me/erase` erases the user's **data** but keeps the account: the
   NextAuth user/account records, `Subscription` and `UsageRecord` stay (the account
-  remains billable). API keys, recipes, feature-store rows (a retired collection, swept by name), product events and
+  remains billable). Closing the account is `POST /users/me/close` (section 1c). API keys, recipes, feature-store rows (a retired collection, swept by name), product events and
   batch jobs are deleted; shared recipes owned by others are anonymised, not deleted.

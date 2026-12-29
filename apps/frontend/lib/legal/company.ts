@@ -43,9 +43,9 @@ export const COMPANY = {
    * honest ceiling rather than a round number.
    */
   backupHorizonDays: 35,
-  effectiveDate: 'September 9, 2026',
-  /** The Privacy Policy changed after the Terms did: last for the campaign tags of public-page visit counts (#1211). */
-  privacyEffectiveDate: 'November 14, 2026',
+  effectiveDate: 'December 29, 2026',
+  /** Last changed, with the Terms, for account closure (#1298); before that, the campaign tags of public-page visit counts (#1211). */
+  privacyEffectiveDate: 'December 29, 2026',
 } as const
 
 export interface SubProcessor {
