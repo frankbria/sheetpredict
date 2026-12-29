@@ -54,6 +54,7 @@ describe('sitemap.xml', () => {
         'https://dev.sheetpredict.app/pricing',
         'https://dev.sheetpredict.app/security',
         'https://dev.sheetpredict.app/how-it-works',
+        'https://dev.sheetpredict.app/help',
         ...legal,
       ].sort(),
     )

@@ -23,6 +23,7 @@ const PUBLIC_PATHS = new Set([
   '/pricing',
   '/security',
   '/how-it-works',
+  '/help',
   '/robots.txt',
   '/sitemap.xml',
 ]);

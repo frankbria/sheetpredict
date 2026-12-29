@@ -1,6 +1,6 @@
 /**
  * One public nav on every public page (#772 AC5): the landing page, pricing, the
- * legal pages, security and how-it-works each render the shared `PublicNav`, so a
+ * legal pages, security, how-it-works and help each render the shared `PublicNav`, so a
  * link added to `lib/publicLinks.ts` appears on all of them.
  */
 import { render, screen, within } from '@testing-library/react'
@@ -13,6 +13,7 @@ import HomePage from '@/app/page'
 import PricingPage from '@/app/pricing/page'
 import SecurityPage from '@/app/security/page'
 import HowItWorksPage from '@/app/how-it-works/page'
+import HelpPage from '@/app/help/page'
 import LegalLayout from '@/app/legal/layout'
 import { NAV_LINKS } from '@/lib/publicLinks'
 
@@ -21,6 +22,7 @@ const PAGES: [string, () => Promise<React.ReactElement> | React.ReactElement][] 
   ['pricing', () => <PricingPage />],
   ['security', () => <SecurityPage />],
   ['how it works', () => <HowItWorksPage />],
+  ['help', () => <HelpPage />],
   ['legal', () => <LegalLayout>text</LegalLayout>],
 ]
 

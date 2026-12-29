@@ -4,10 +4,10 @@ import { COMPANY, SUB_PROCESSORS } from '../../lib/legal/company';
 import { WORKFLOW_STAGES } from '../../lib/types/workflow';
 
 /**
- * `/security` and `/how-it-works` are public (#772), observed end to end, signed out.
+ * `/security`, `/how-it-works` (#772) and `/help` (#1302) are public, observed end to end, signed out.
  *
  * The unit tests render the pages; only an anonymous document request proves
- * middleware lets exactly these two paths through, that the served HTML carries the
+ * middleware lets exactly these paths through, that the served HTML carries the
  * single-sourced content, that the images and video the page names are really served,
  * and that the API description the trust page links answers.
  */
@@ -28,6 +28,21 @@ test.describe('trust pages are public (#772)', () => {
     expect(body).toContain('aria-label="Public"');
     expect(body).not.toContain('aria-label="Sidebar"');
     expect(body).not.toMatch(/backup/i);
+    expect(gluedBoundaries(body)).toEqual([]);
+  });
+
+  // #1302: the help page is public too, carries the support address and states the
+  // refund window from the same source as the Terms.
+  test('an anonymous request to /help gets the support address, the refund window and the shared nav @smoke', async ({
+    request,
+  }) => {
+    const response = await request.get('/help', { headers: html, maxRedirects: 0 });
+    expect(response.status()).toBe(200);
+    const body = await response.text();
+    expect(body).toContain(`mailto:${COMPANY.supportEmail}`);
+    expect(body).toMatch(new RegExp(`${COMPANY.refundWindowDays}(?:<!-- -->)? days`));
+    expect(body).toContain('aria-label="Public"');
+    expect(body).not.toContain('aria-label="Sidebar"');
     expect(gluedBoundaries(body)).toEqual([]);
   });
 
@@ -72,7 +87,7 @@ test.describe('trust pages are public (#772)', () => {
   });
 
   test('only the exact paths are public: a child path still meets the sign-in wall @smoke', async ({ request }) => {
-    for (const path of ['/security/extra', '/how-it-works/extra']) {
+    for (const path of ['/security/extra', '/how-it-works/extra', '/help/extra']) {
       const response = await request.get(path, { headers: html, maxRedirects: 0 });
       expect(response.status(), path).toBe(307);
       expect(response.headers()['location'], path).toContain('/auth/signin');

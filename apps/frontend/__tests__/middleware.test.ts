@@ -51,6 +51,8 @@ describe('middleware (deny-by-default)', () => {
     '/securityx',
     '/how-it-works/x',
     '/how-it-works-not',
+    '/help/x', // #1302: /help is an exact path too
+    '/helpdesk',
   ])('redirects requests without a valid session for protected page %s', async (pathname) => {
     mockGetToken.mockResolvedValue(null) // no / invalid token
     const res = await middleware(mockRequest(pathname))
@@ -106,7 +108,7 @@ describe('middleware (deny-by-default)', () => {
   // Issue #766: the landing page, and the two files a crawler fetches before it
   // decides anything. /robots.txt and /sitemap.xml are not excluded by the
   // matcher's extension list, so without an entry they redirect to sign-in.
-  it.each(['/', '/security', '/how-it-works', '/robots.txt', '/sitemap.xml'])(
+  it.each(['/', '/security', '/how-it-works', '/help', '/robots.txt', '/sitemap.xml'])(
     'always allows the public page %s (without checking a token)',
     async (pathname) => {
       const res = await middleware(mockRequest(pathname))

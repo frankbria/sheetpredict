@@ -90,3 +90,17 @@ def test_deleting_a_dataset_erases_the_models_trained_on_it_as_the_policy_states
 
 def test_the_explore_panel_sends_the_number_of_sample_rows_the_page_states():
     assert f"sample_data[:{fact('AI_SAMPLE_ROWS')}]" in SUMMARIZATION
+
+
+def test_uploads_are_capped_at_the_size_the_help_page_states():
+    """The /help page's size cap is `MAX_UPLOAD_BYTES`' default (#1302)."""
+    source = (REPO / "apps/backend/app/utils/upload_limits.py").read_text()
+    mb = fact("MAX_UPLOAD_MB")
+    assert f'os.getenv("MAX_UPLOAD_BYTES", str({mb} * 1024 * 1024))' in source
+
+
+def test_the_upload_routes_read_the_file_types_the_help_page_lists():
+    """The /help page lists exactly the types the upload route can read (#1302)."""
+    from app.api.routes.secure_upload import _READERS
+
+    assert set(_READERS) == fact_list("UPLOAD_EXTENSIONS")

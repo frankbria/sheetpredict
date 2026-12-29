@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import Sidebar from '@/components/Sidebar';
 import { COMPANY } from '@/lib/legal/company';
@@ -41,6 +41,13 @@ describe('Sidebar navigation', () => {
     const links = screen.getAllByRole('link');
     expect(links.map((link) => link.textContent)).not.toContain('A/B Testing');
     expect(links.map((link) => link.getAttribute('href'))).not.toContain('/experiments');
+  });
+
+  // #1302: a paying customer looks for Help in the app's own navigation.
+  it('has a Help entry in the main navigation, pointing at /help', () => {
+    render(<Sidebar />);
+    const nav = screen.getByRole('navigation', { name: /main navigation/i });
+    expect(within(nav).getByRole('link', { name: 'Help' })).toHaveAttribute('href', '/help');
   });
 
   // ---- Responsive drawer + labeled nav (issue #282) ----

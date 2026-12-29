@@ -10,11 +10,12 @@ import { NAV_LINKS, PUBLIC_LINKS } from '@/lib/publicLinks'
 const APP = join(__dirname, '../../app')
 
 describe('PUBLIC_LINKS', () => {
-  it('lists the how-it-works, pricing, security, terms and privacy pages', () => {
+  it('lists the how-it-works, pricing, security, help, terms and privacy pages', () => {
     expect(PUBLIC_LINKS.map((link) => link.href)).toEqual([
       '/how-it-works',
       '/pricing',
       '/security',
+      '/help',
       '/legal/terms',
       '/legal/privacy',
     ])
@@ -26,7 +27,7 @@ describe('PUBLIC_LINKS', () => {
     }
   })
 
-  it('puts the three marketing pages in the nav and leaves the legal pages to the footer', () => {
+  it('puts the three marketing pages in the nav and leaves help and the legal pages to the footer', () => {
     expect(NAV_LINKS.map((link) => link.href)).toEqual(['/how-it-works', '/pricing', '/security'])
   })
 })

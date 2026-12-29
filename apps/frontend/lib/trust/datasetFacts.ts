@@ -1,6 +1,6 @@
 /**
- * Figures the public /security page states about a dataset. Each is held to the backend
- * line it describes by apps/backend/tests/test_security/test_trust_page_facts.py.
+ * Figures the public /security and /help pages state about a dataset. Each is held to the
+ * backend line it describes by apps/backend/tests/test_security/test_trust_page_facts.py.
  */
 /** `dataset_s3_key` (utils/s3.py): the extension is the upload's own, lower-cased. */
 export const DATASET_KEY_TEMPLATE = 'datasets/<account id>/<random id>.<extension>'
@@ -27,3 +27,7 @@ export const SUMMARY_EXAMPLE_VALUES = 3
 export const AI_SAMPLE_ROWS = 5
 /** Files above this size take the chunked upload path (`uploadFlow.CHUNKED_UPLOAD_THRESHOLD`). */
 export const CHUNKED_UPLOAD_MB = 50
+/** `MAX_UPLOAD_BYTES`' default (utils/upload_limits.py), in MB: the largest file an upload route reads. */
+export const MAX_UPLOAD_MB = 100
+/** The file types the upload routes read (`_READERS`, secure_upload.py). */
+export const UPLOAD_EXTENSIONS = ['.csv', '.xls', '.xlsx'] as const
