@@ -16,8 +16,10 @@
  *   Google/GitHub   apps/frontend/auth.ts
  *   Sentry          lib/observability/sentry.ts, app/observability.py
  *   Resend          app/services/email_service.py (job notifications, #494)
- * Redis is deliberately absent: it runs on our own infrastructure, so it is a
- * hosting component rather than a third party receiving customer data.
+ *   Hostinger       docker-compose.deploy.yml (the server every container runs on)
+ * Redis is deliberately absent: it runs in a container on that server, so it
+ * is a hosting component rather than a third party receiving customer data.
+ * The host's row names the company only, never a hostname or an address.
  */
 
 export const COMPANY = {
@@ -59,6 +61,12 @@ export const SUB_PROCESSORS: readonly SubProcessor[] = [
     name: 'AWS S3',
     purpose: 'Stores your uploaded dataset files and trained model artifacts.',
     privacyUrl: 'https://aws.amazon.com/privacy/',
+  },
+  {
+    name: 'Hostinger (Hostinger Operations UAB)',
+    purpose:
+      'Runs the servers in the United States that run the application. Your requests and uploaded files pass through them and training and prediction jobs run on them; files are stored in AWS S3 and records in MongoDB Atlas.',
+    privacyUrl: 'https://www.hostinger.com/legal/privacy-policy',
   },
   {
     name: 'MongoDB Atlas',
