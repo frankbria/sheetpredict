@@ -3,12 +3,13 @@ mail carries, which works without signing in (#1206)."""
 
 import html
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Body, Depends, HTTPException, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.auth.nextauth_auth import get_current_user_id
-from app.services import job_mail_unsubscribe, job_notifications
+from app.schemas.erasure import EraseResponse, ErasureRequest
+from app.services import account_closure, job_mail_unsubscribe, job_notifications
 
 router = APIRouter()
 
@@ -19,6 +20,31 @@ class NotificationPreferences(BaseModel):
     job_emails: bool = Field(
         description="Email the account when a training or batch prediction job ends"
     )
+
+
+@router.post("/me/close", response_model=EraseResponse)
+async def close_my_account(
+    request: ErasureRequest | None = Body(None),
+    current_user_id: str = Depends(get_current_user_id),
+) -> EraseResponse:
+    """Close the caller's account (#1298): cancel billing, erase the data, delete the
+    sign-in records. Unlike `POST /users/me/erase`, which keeps the account.
+
+    503 when Stripe will not cancel the subscription (nothing changed; retry). A
+    `completed_with_residuals` answer means the erasure left residuals and the account
+    was kept so the request can be retried.
+    """
+    try:
+        manifest, _ = await account_closure.close_account(
+            current_user_id, reason=request.reason if request else None
+        )
+    except account_closure.ClosureBlocked:
+        # The 5xx body is sanitised (#269); the settings page words a 503 itself.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="subscription could not be cancelled; nothing was changed",
+        ) from None
+    return EraseResponse(erasure_id=manifest.erasure_id, status=manifest.status, manifest=manifest)
 
 
 @router.get("/me/notification-preferences", response_model=NotificationPreferences)

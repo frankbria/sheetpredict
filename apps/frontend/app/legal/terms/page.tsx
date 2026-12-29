@@ -109,6 +109,11 @@ export default function TermsPage() {
           already paid for, and you keep access until then.
         </p>
         <p>
+          You can also close your account from your account settings. Closing cancels your
+          subscription at once, so you are not charged again, and deletes your account and its data;
+          the rest of the current period is not refunded, except under the refund promise below.
+        </p>
+        <p>
           If you are not satisfied, email{' '}
           <a href={`mailto:${COMPANY.supportEmail}`}>{COMPANY.supportEmail}</a>{' '}
           within {COMPANY.refundWindowDays}{' '}

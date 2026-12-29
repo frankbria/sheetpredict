@@ -151,6 +151,11 @@ export default function PrivacyPage() {
             and we will check it individually.
           </li>
           <li>
+            <strong>Closing your account</strong> — Settings → Close my account cancels your
+            subscription, erases your data as above, and deletes your sign-in record and your
+            usage counts. Signing in again later starts a new, empty account.
+          </li>
+          <li>
             <strong>Backups</strong> — database snapshots (hourly for two days, daily for a week,
             weekly for four weeks) and versioned file storage mean a deleted record can survive in
             backups for up to {COMPANY.backupHorizonDays}{' '}
@@ -159,7 +164,9 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong>What we keep afterwards</strong> — invoices and payment records for as long as
-            tax and accounting law requires, and an append-only erasure log recording that a
+            tax and accounting law requires (for a closed account, the record of its subscription:
+            the plan, its dates and our payment processor&apos;s customer reference, with the
+            invoices held by that processor), and an append-only erasure log recording that a
             deletion happened, who asked for it and when. The log records the event, not the data
             that was deleted. Self-service deletion of your data also keeps your choice of whether
             you receive job emails, an on/off setting stored against your account id, so that
