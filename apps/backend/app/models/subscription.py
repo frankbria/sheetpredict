@@ -199,6 +199,28 @@ class Subscription(Document):
         description="Stripe dispute ids still open; any one suspends the paid tier",
     )
 
+    # When and how the tenant qualified for Academic (owner's rule, 2026-12-29): the
+    # 12-month re-check counts from `academic_qualified_at`, and a Google Workspace
+    # account (`academic_workspace` set) is the stronger kind. Stamped once by the
+    # webhook when the tier becomes ACADEMIC, cleared when it stops being ACADEMIC or
+    # is cancelled, and written afresh for a new Stripe subscription
+    # (`academic_subscription_id`; `app/billing/academic.py`); raw writes, never the
+    # reconciliation.
+    academic_qualified_at: datetime | None = Field(
+        None, description="When the tenant's Academic eligibility was last established"
+    )
+    academic_domain: str | None = Field(
+        None, description="The university domain of the verified address that qualified"
+    )
+    academic_workspace: str | None = Field(
+        None,
+        description="The Google Workspace domain managing that account, or None for "
+        "a personal Google account (the weaker kind)",
+    )
+    academic_subscription_id: str | None = Field(
+        None, description="The Stripe subscription the Academic stamp was made for"
+    )
+
     # Written and cleared only by the reconciliation, with raw writes that leave
     # `updated_at` alone, so its race check on repairs is unaffected (#1228).
     stripe_unreachable_since: datetime | None = Field(

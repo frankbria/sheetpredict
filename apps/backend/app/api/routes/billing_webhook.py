@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse
 from pymongo.errors import DuplicateKeyError
 
 from app.billing import stripe_client
+from app.billing.academic import track_academic_qualification
 from app.billing.api_keys import reconcile_user_api_keys
 from app.billing.stripe_signature import (
     SignatureVerificationError,
@@ -39,7 +40,6 @@ from app.services import product_events
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
 
 
 def tier_for_price(price_id: str | None) -> PlanTier:
@@ -91,7 +91,9 @@ async def _record_first_paid(user_id: str, paid_at: datetime | None) -> None:
             {"$set": {"first_paid_at": paid_at}},
         )
     except Exception:
-        logger.warning("Failed to record first_paid_at for the refund window", exc_info=True)
+        logger.warning(
+            "Failed to record first_paid_at for the refund window", exc_info=True
+        )
 
 
 async def _upsert(
@@ -236,6 +238,7 @@ async def _apply(
         user_id, _ordering_filter(user_id, status_, event_at), update
     ):
         return
+    await track_academic_qualification(user_id, tier, status_)
 
     # A plan change can *lower* what a key may do; the limiter never re-reads a
     # subscription on the serving path, so nothing else revisits a key minted under
@@ -514,7 +517,9 @@ async def _end_paid_service(sub: Subscription, event_at: datetime | None) -> Non
     try:
         await stripe_client.cancel_subscription(sub.stripe_subscription_id)
     except stripe_client.BillingNotConfigured:
-        logger.error("cannot cancel a refunded or lost subscription: Stripe is not configured")
+        logger.error(
+            "cannot cancel a refunded or lost subscription: Stripe is not configured"
+        )
     except stripe_client.BillingProviderError:
         logger.exception("could not cancel a subscription in Stripe")
         raise HTTPException(
@@ -589,7 +594,9 @@ async def _on_dispute(obj: dict[str, Any], event_at: datetime | None) -> bool:
         return False
     dispute = await _dispute_now(dispute_id)
     charge = (dispute or {}).get("charge")
-    sub = await _tenant_for_customer(charge.get("customer") if isinstance(charge, dict) else None)
+    sub = await _tenant_for_customer(
+        charge.get("customer") if isinstance(charge, dict) else None
+    )
     if dispute is None or sub is None:
         return False
     state = dispute.get("status")
