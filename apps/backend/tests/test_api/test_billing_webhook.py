@@ -1300,9 +1300,14 @@ class TestRetrieveSubscription:
 
 
 def test_every_handled_event_has_a_handler():
-    from app.api.routes.billing_webhook import _HANDLERS, HANDLED_EVENTS
+    from app.api.routes.billing_webhook import (
+        _CHARGE_HANDLERS,
+        _HANDLERS,
+        HANDLED_EVENTS,
+    )
 
-    assert set(_HANDLERS) == HANDLED_EVENTS
+    assert set(_HANDLERS) | set(_CHARGE_HANDLERS) == HANDLED_EVENTS
+    assert not set(_HANDLERS) & set(_CHARGE_HANDLERS)
 
 
 class TestPaddedWebhookSecret:
@@ -1388,3 +1393,365 @@ class TestStripeCallsAreBounded:
 
         worst_case = stripe_client.REQUEST_TIMEOUT_SECONDS * (1 + stripe_client.MAX_NETWORK_RETRIES)
         assert worst_case <= 30
+
+
+class TestRefundsAndDisputes:
+    """A refund or a chargeback takes the paid tier away (#1296).
+
+    A dashboard refund used to refund the charge and leave the subscription on, so
+    the refunded customer kept Pro and was billed again at renewal; a dispute left
+    Pro on for its whole course. Stripe is stood in for at `stripe_client`, the
+    seam every other webhook test uses; the tenant is a real Subscription row.
+    """
+
+    CUSTOMER = "cus_refund_1"
+
+    @pytest.fixture(autouse=True)
+    def _config(self, monkeypatch):
+        monkeypatch.setattr(_settings, "STRIPE_WEBHOOK_SECRET", SECRET, raising=False)
+
+    @pytest.fixture
+    def stripe_(self, monkeypatch):
+        """Stands in for Stripe: dispute states by id, and the cancels it was asked for."""
+        from app.billing import stripe_client
+
+        class FakeStripe:
+            disputes: dict[str, str] = {}
+            cancelled: list[str] = []
+            cancel_fails = False
+            lookup_fails = False
+
+            @classmethod
+            async def retrieve_dispute(cls, dispute_id):
+                if cls.lookup_fails:
+                    raise stripe_client.BillingProviderError("down")
+                return {
+                    "id": dispute_id,
+                    "status": cls.disputes[dispute_id],
+                    "charge": {"id": "ch_1", "customer": TestRefundsAndDisputes.CUSTOMER},
+                }
+
+            @classmethod
+            async def cancel_subscription(cls, subscription_id):
+                if cls.cancel_fails:
+                    raise stripe_client.BillingProviderError("down")
+                cls.cancelled.append(subscription_id)
+
+        FakeStripe.disputes, FakeStripe.cancelled = {}, []
+        monkeypatch.setattr(stripe_client, "retrieve_dispute", FakeStripe.retrieve_dispute)
+        monkeypatch.setattr(stripe_client, "cancel_subscription", FakeStripe.cancel_subscription)
+        return FakeStripe
+
+    @pytest.fixture
+    async def pro_tenant(self, setup_database):
+        sub = Subscription(
+            user_id=TEST_USER,
+            plan_tier=PlanTier.PRO,
+            status=SubscriptionStatus.ACTIVE,
+            stripe_customer_id=self.CUSTOMER,
+            stripe_subscription_id="sub_paid_1",
+            current_period_end=datetime.now(UTC) + timedelta(days=20),
+            last_event_at=datetime.now(UTC) - timedelta(days=1),
+        )
+        await sub.insert()
+        return sub
+
+    async def _post(self, client, event_type, obj):
+        payload = event(event_type, obj, created=int(time.time()))
+        return await client.post(
+            WEBHOOK_PATH, content=payload, headers={"Stripe-Signature": sign(payload)}
+        )
+
+    async def _tenant(self) -> Subscription:
+        sub = await Subscription.find_one(Subscription.user_id == TEST_USER)
+        assert sub is not None
+        return sub
+
+    def _charge(self, *, refunded: bool, customer: str | None = None) -> dict:
+        return {
+            "id": "ch_1",
+            "object": "charge",
+            "customer": customer or self.CUSTOMER,
+            "amount": 2900,
+            "amount_refunded": 2900 if refunded else 500,
+            "refunded": refunded,
+        }
+
+    async def test_a_full_refund_ends_the_plan_here_and_in_stripe(
+        self, async_authorized_client, pro_tenant, stripe_
+    ):
+        response = await self._post(async_authorized_client, "charge.refunded", self._charge(refunded=True))
+
+        assert response.status_code == 200
+        assert response.json() == {"received": True, "handled": True}
+        sub = await self._tenant()
+        assert sub.status == SubscriptionStatus.CANCELED
+        assert sub.effective_tier == PlanTier.FREE
+        assert stripe_.cancelled == ["sub_paid_1"]
+
+    async def test_a_partial_refund_is_a_credit_and_keeps_the_plan(
+        self, async_authorized_client, pro_tenant, stripe_
+    ):
+        response = await self._post(async_authorized_client, "charge.refunded", self._charge(refunded=False))
+
+        assert response.json() == {"received": True, "handled": False}
+        sub = await self._tenant()
+        assert sub.status == SubscriptionStatus.ACTIVE
+        assert sub.effective_tier == PlanTier.PRO
+        assert stripe_.cancelled == []
+
+    async def test_a_refund_for_an_unknown_customer_changes_nothing(
+        self, async_authorized_client, pro_tenant, stripe_
+    ):
+        response = await self._post(
+            async_authorized_client, "charge.refunded", self._charge(refunded=True, customer="cus_other")
+        )
+
+        assert response.json() == {"received": True, "handled": False}
+        assert (await self._tenant()).effective_tier == PlanTier.PRO
+        assert stripe_.cancelled == []
+
+    async def test_a_failed_cancel_is_retried_by_stripe_and_the_retry_finishes(
+        self, async_authorized_client, pro_tenant, stripe_
+    ):
+        stripe_.cancel_fails = True
+        first = await self._post(async_authorized_client, "charge.refunded", self._charge(refunded=True))
+        assert first.status_code == 503
+        assert (await self._tenant()).effective_tier == PlanTier.FREE  # local write came first
+
+        stripe_.cancel_fails = False
+        retry = await self._post(async_authorized_client, "charge.refunded", self._charge(refunded=True))
+        assert retry.status_code == 200
+        assert stripe_.cancelled == ["sub_paid_1"]
+
+    async def test_an_open_dispute_suspends_the_paid_tier(
+        self, async_authorized_client, pro_tenant, stripe_, caplog
+    ):
+        stripe_.disputes["dp_1"] = "needs_response"
+
+        response = await self._post(async_authorized_client, "charge.dispute.created", {"id": "dp_1", "charge": "ch_1"})
+
+        assert response.json() == {"received": True, "handled": True}
+        sub = await self._tenant()
+        assert sub.open_disputes == ["dp_1"]
+        assert sub.status == SubscriptionStatus.ACTIVE  # still paying; just suspended
+        assert sub.effective_tier == PlanTier.FREE
+        assert stripe_.cancelled == []
+        alerts = [r for r in caplog.records if r.levelname == "ERROR" and "dp_1" in r.getMessage()]
+        assert len(alerts) == 1
+
+    async def test_a_won_dispute_restores_the_tier(
+        self, async_authorized_client, pro_tenant, stripe_
+    ):
+        stripe_.disputes["dp_1"] = "needs_response"
+        await self._post(async_authorized_client, "charge.dispute.created", {"id": "dp_1"})
+        stripe_.disputes["dp_1"] = "won"
+
+        await self._post(async_authorized_client, "charge.dispute.closed", {"id": "dp_1"})
+
+        sub = await self._tenant()
+        assert sub.open_disputes == []
+        assert sub.effective_tier == PlanTier.PRO
+
+    async def test_a_lost_dispute_ends_the_plan(
+        self, async_authorized_client, pro_tenant, stripe_
+    ):
+        stripe_.disputes["dp_1"] = "needs_response"
+        await self._post(async_authorized_client, "charge.dispute.created", {"id": "dp_1"})
+        stripe_.disputes["dp_1"] = "lost"
+
+        await self._post(async_authorized_client, "charge.dispute.closed", {"id": "dp_1"})
+
+        sub = await self._tenant()
+        assert sub.status == SubscriptionStatus.CANCELED
+        assert sub.open_disputes == []
+        assert stripe_.cancelled == ["sub_paid_1"]
+
+    async def test_a_created_delivered_after_its_closed_suspends_nothing(
+        self, async_authorized_client, pro_tenant, stripe_
+    ):
+        stripe_.disputes["dp_1"] = "won"
+
+        await self._post(async_authorized_client, "charge.dispute.closed", {"id": "dp_1"})
+        await self._post(async_authorized_client, "charge.dispute.created", {"id": "dp_1"})
+
+        sub = await self._tenant()
+        assert sub.open_disputes == []
+        assert sub.effective_tier == PlanTier.PRO
+
+    async def test_one_closed_dispute_leaves_another_open_one_holding(
+        self, async_authorized_client, pro_tenant, stripe_
+    ):
+        stripe_.disputes.update({"dp_1": "needs_response", "dp_2": "warning_under_review"})
+        await self._post(async_authorized_client, "charge.dispute.created", {"id": "dp_1"})
+        await self._post(async_authorized_client, "charge.dispute.created", {"id": "dp_2"})
+        stripe_.disputes["dp_1"] = "won"
+
+        await self._post(async_authorized_client, "charge.dispute.closed", {"id": "dp_1"})
+
+        sub = await self._tenant()
+        assert sub.open_disputes == ["dp_2"]
+        assert sub.effective_tier == PlanTier.FREE
+
+    async def test_a_replayed_dispute_event_alerts_once(
+        self, async_authorized_client, pro_tenant, stripe_, caplog
+    ):
+        stripe_.disputes["dp_1"] = "needs_response"
+
+        await self._post(async_authorized_client, "charge.dispute.created", {"id": "dp_1"})
+        await self._post(async_authorized_client, "charge.dispute.created", {"id": "dp_1"})
+
+        assert (await self._tenant()).open_disputes == ["dp_1"]
+        assert len([r for r in caplog.records if r.levelname == "ERROR" and "dp_1" in r.getMessage()]) == 1
+
+    async def test_an_unreadable_dispute_is_a_503_so_stripe_retries(
+        self, async_authorized_client, pro_tenant, stripe_
+    ):
+        stripe_.lookup_fails = True
+
+        response = await self._post(async_authorized_client, "charge.dispute.created", {"id": "dp_1"})
+
+        assert response.status_code == 503
+        assert (await self._tenant()).open_disputes == []
+
+    async def test_edge_shapes_change_nothing(
+        self, async_authorized_client, pro_tenant, stripe_, monkeypatch
+    ):
+        """No customer on the charge; a dispute on another customer's charge; Stripe not configured."""
+        from app.billing import stripe_client
+
+        charge = self._charge(refunded=True) | {"customer": None}
+        assert (await self._post(async_authorized_client, "charge.refunded", charge)).json()["handled"] is False
+
+        async def foreign(dispute_id):
+            return {"id": dispute_id, "status": "needs_response", "charge": {"customer": "cus_other"}}
+
+        monkeypatch.setattr(stripe_client, "retrieve_dispute", foreign)
+        assert (await self._post(async_authorized_client, "charge.dispute.created", {"id": "dp_9"})).json()["handled"] is False
+
+        async def unconfigured(dispute_id):
+            raise stripe_client.BillingNotConfigured("no key")
+
+        monkeypatch.setattr(stripe_client, "retrieve_dispute", unconfigured)
+        assert (await self._post(async_authorized_client, "charge.dispute.created", {"id": "dp_9"})).json()["handled"] is False
+
+        sub = await self._tenant()
+        assert sub.open_disputes == [] and sub.effective_tier == PlanTier.PRO
+
+    async def test_a_refund_without_a_stripe_subscription_still_ends_the_plan_here(
+        self, async_authorized_client, pro_tenant, stripe_
+    ):
+        await Subscription.get_motor_collection().update_one(
+            {"user_id": TEST_USER}, {"$set": {"stripe_subscription_id": None}}
+        )
+
+        await self._post(async_authorized_client, "charge.refunded", self._charge(refunded=True))
+
+        assert (await self._tenant()).status == SubscriptionStatus.CANCELED
+        assert stripe_.cancelled == []
+
+    async def test_an_unconfigured_cancel_is_an_error_not_a_retry_loop(
+        self, async_authorized_client, pro_tenant, stripe_, monkeypatch, caplog
+    ):
+        from app.billing import stripe_client
+
+        async def unconfigured(subscription_id):
+            raise stripe_client.BillingNotConfigured("no key")
+
+        monkeypatch.setattr(stripe_client, "cancel_subscription", unconfigured)
+
+        response = await self._post(async_authorized_client, "charge.refunded", self._charge(refunded=True))
+
+        assert response.status_code == 200
+        assert (await self._tenant()).status == SubscriptionStatus.CANCELED
+        assert any(r.levelname == "ERROR" and "not configured" in r.getMessage() for r in caplog.records)
+
+    async def test_a_dispute_event_without_an_id_is_ignored(
+        self, async_authorized_client, pro_tenant, stripe_
+    ):
+        response = await self._post(async_authorized_client, "charge.dispute.created", {"charge": "ch_1"})
+
+        assert response.json() == {"received": True, "handled": False}
+
+
+class TestCancelSubscriptionIsIdempotent:
+    """Webhook retries cancel twice; Stripe refuses the second (#1296)."""
+
+    @pytest.fixture(autouse=True)
+    def _key(self, monkeypatch):
+        monkeypatch.setattr(_settings, "STRIPE_SECRET_KEY", "sk_test_x", raising=False)
+
+    class _Sub:
+        def __init__(self, state):
+            self.state = state
+
+        def to_dict(self):
+            return {"id": "sub_1", "status": self.state}
+
+    def _refuse(self, monkeypatch, then_status):
+        import stripe
+
+        def cancel(sid):
+            raise stripe.InvalidRequestError("already canceled", param=None)
+
+        monkeypatch.setattr(stripe.Subscription, "cancel", cancel)
+        monkeypatch.setattr(stripe.Subscription, "retrieve", lambda sid: self._Sub(then_status))
+
+    async def test_an_already_cancelled_subscription_counts_as_done(self, monkeypatch):
+        from app.billing import stripe_client
+
+        self._refuse(monkeypatch, "canceled")
+
+        await stripe_client.cancel_subscription("sub_1")
+
+    async def test_a_refusal_on_a_live_subscription_is_an_error(self, monkeypatch):
+        from app.billing import stripe_client
+
+        self._refuse(monkeypatch, "active")
+
+        with pytest.raises(stripe_client.BillingProviderError):
+            await stripe_client.cancel_subscription("sub_1")
+
+    async def test_a_refusal_that_cannot_be_checked_is_an_error(self, monkeypatch):
+        import stripe
+
+        from app.billing import stripe_client
+
+        self._refuse(monkeypatch, "canceled")
+
+        def down(sid):
+            raise stripe.APIConnectionError("down")
+
+        monkeypatch.setattr(stripe.Subscription, "retrieve", down)
+
+        with pytest.raises(stripe_client.BillingProviderError, match="already canceled"):
+            await stripe_client.cancel_subscription("sub_1")
+
+    async def test_a_cancel_that_works_asks_once(self, monkeypatch):
+        import stripe
+
+        from app.billing import stripe_client
+
+        asked: list[str] = []
+        monkeypatch.setattr(stripe.Subscription, "cancel", lambda sid: asked.append(sid))
+
+        await stripe_client.cancel_subscription("sub_1")
+
+        assert asked == ["sub_1"]
+
+    async def test_a_dispute_is_read_with_its_charge(self, monkeypatch):
+        import stripe
+
+        from app.billing import stripe_client
+
+        seen: dict = {}
+
+        def retrieve(did, **params):
+            seen.update(params, id=did)
+            return self._Sub("needs_response")
+
+        monkeypatch.setattr(stripe.Dispute, "retrieve", retrieve)
+
+        await stripe_client.retrieve_dispute("dp_1")
+
+        assert seen == {"id": "dp_1", "expand": ["charge"]}
