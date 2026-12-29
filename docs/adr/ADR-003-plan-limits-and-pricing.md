@@ -214,3 +214,33 @@ The optional prices may be added later. While one is unset:
 - **Storage:** S3 at the cap is under $0.50 for PRO and ACADEMIC and about $2.30 for
   TEAM, counting 30 days of deleted versions.
 - FREE's ≈ $5 acquisition budget (AC6) is unchanged.
+
+## Amendment, 2026-12-29: live models
+
+The owner set how many models each plan may have deployed at once. A deployed model
+is a live prediction endpoint. This table supersedes the one above, adding the
+`live_models` column; every other value is unchanged.
+
+| Tier | Price | training_runs | predictions | uploads | ai_calls | storage | live_models |
+|---|---|---|---|---|---|---|---|
+| FREE | $0 | 5 | 1 000 | 10 | 30 | 500 MB | 1 |
+| PRO | $29 / month or $249 / year | 50 | 25 000 | 100 | 300 | 10 GB | 3 |
+| ACADEMIC | $8 / month | 25 | 25 000 | 100 | 300 | 10 GB | 2 |
+| TEAM | $99 / month | 250 | 250 000 | 500 | 1 000 | 50 GB | 5 |
+| ENTERPRISE | contact us | unlimited | unlimited | unlimited | 5 000 | unlimited | unlimited |
+
+- **What is limited:** the API-key serving route answers only for a deployed model
+  (`MLModel.is_deployed`), and only for the tenant's first `live_models` by deploy
+  time (`app/billing/live_models.py`, `PlanLimits.live_models`,
+  `PLAN_<TIER>_LIVE_MODELS`). The in-app prediction form and batch predictions are not
+  endpoints and are not limited: a tenant tries a model before deploying it.
+- **At deploy:** one past the limit is a 402 in the plan-limit shape (`live_models`).
+  `DELETE /ml/{id}/deploy` undeploys a model and frees its place; the model and its
+  API keys are kept.
+- **After a downgrade** nothing is undeployed: the oldest deployments keep answering
+  and the rest answer 402 until the tenant undeploys or upgrades.
+- **ENTERPRISE** is by arrangement; the code sets no limit.
+- **Cost:** none per deployed model. A model is loaded on its first prediction into
+  each worker's count-bounded cache, so memory does not grow with the number deployed;
+  its artifact already counts toward storage and its predictions are metered.
+

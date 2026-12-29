@@ -68,6 +68,8 @@ export interface ModelInfo {
   created_at: string
   last_used_at?: string
   is_active: boolean
+  /** A live prediction endpoint; each plan allows a number at once (`live_models`). */
+  is_deployed?: boolean
   feature_names: string[]
   n_samples_train: number
   n_features: number

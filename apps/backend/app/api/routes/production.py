@@ -22,6 +22,7 @@ from app.api.routes.model_training import (
 from app.auth.nextauth_auth import get_current_user_id
 from app.billing.api_keys import clamped_rate_limit
 from app.billing.enforcement import reserve_records
+from app.billing.live_models import require_within_the_limit
 from app.models.api_key import APIKey
 from app.models.ml_model import MLModel
 from app.schemas.model import PredictionExplanation
@@ -345,16 +346,17 @@ async def _quota_predictions(
 
 
 async def _deployed_model(model_id: str, api_key: APIKey) -> MLModel:
-    """The active model this key may serve: 403 without access, 404 when absent."""
+    """The deployed, active model this key may serve: 403 without access, 404 when
+    absent, inactive or not deployed (only a deployed model is an endpoint)."""
     if not api_key.has_model_access(model_id):
         raise HTTPException(
             status_code=403, detail="API key does not have access to this model"
         )
     model = await MLModel.find_one(
-        {"model_id": model_id, "user_id": api_key.user_id, "is_active": True}
+        {"model_id": model_id, "user_id": api_key.user_id, "is_active": True, "is_deployed": True}
     )
     if not model:
-        raise HTTPException(status_code=404, detail="Model not found or inactive")
+        raise HTTPException(status_code=404, detail="Model not found, inactive or not deployed")
     return model
 
 
@@ -497,6 +499,8 @@ async def production_predict(
     Rate limiting is enforced globally by RateLimitMiddleware (#151).
     """
     model = await _deployed_model(model_id, api_key)
+    # Past the plan's live-model limit: 402, and the reserved predictions refund.
+    await require_within_the_limit(model)
     request_start = datetime.now(UTC)
     trained_model, feature_engineer = await _load_deployed(model, model_id, api_key.user_id)
 
@@ -534,20 +538,7 @@ async def production_predict(
 @router.get("/v1/models/{model_id}/info")
 async def get_model_info(model_id: str, api_key: APIKey = Depends(verify_api_key)):
     """Get information about a deployed model"""
-
-    # Verify model access
-    if not api_key.has_model_access(model_id):
-        raise HTTPException(
-            status_code=403, detail="API key does not have access to this model"
-        )
-
-    # Get the model
-    model = await MLModel.find_one(
-        {"model_id": model_id, "user_id": api_key.user_id, "is_active": True}
-    )
-
-    if not model:
-        raise HTTPException(status_code=404, detail="Model not found or inactive")
+    model = await _deployed_model(model_id, api_key)
 
     return {
         "model_id": model.model_id,

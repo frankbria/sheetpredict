@@ -54,6 +54,11 @@ class PlanLimits:
     #: it is outside `METERED_METRICS`; `app/billing/storage.py` enforces it at
     #: upload. UNLIMITED on the paid tiers.
     storage_bytes: int = UNLIMITED
+    #: Models deployed at once, each a live prediction endpoint (owner, 2026-12-29).
+    #: A standing ceiling like storage, outside `METERED_METRICS`;
+    #: `app/billing/live_models.py` enforces it at deploy and at serving. UNLIMITED
+    #: on ENTERPRISE, which is by arrangement.
+    live_models: int = UNLIMITED
 
     def limit_for(self, metric: str) -> int:
         """Look a metric up by the name the metering store uses.
@@ -129,6 +134,7 @@ PLAN_LIMITS: dict[PlanTier, PlanLimits] = {
         ai_calls=_env_positive_int("PLAN_FREE_AI_CALLS", 30),
         api_key_rate_limit=_env_positive_int("PLAN_FREE_API_KEY_RATE_LIMIT", 1_000),
         storage_bytes=_env_int("PLAN_FREE_STORAGE_BYTES", 500 * 1024 * 1024),
+        live_models=_env_int("PLAN_FREE_LIVE_MODELS", 1),
     ),
     PlanTier.PRO: PlanLimits(
         training_runs=_env_int("PLAN_PRO_TRAINING_RUNS", 50),
@@ -137,6 +143,7 @@ PLAN_LIMITS: dict[PlanTier, PlanLimits] = {
         ai_calls=_env_positive_int("PLAN_PRO_AI_CALLS", 300),
         api_key_rate_limit=_env_positive_int("PLAN_PRO_API_KEY_RATE_LIMIT", 10_000),
         storage_bytes=_env_int("PLAN_PRO_STORAGE_BYTES", 10 * _GB),
+        live_models=_env_int("PLAN_PRO_LIVE_MODELS", 3),
     ),
     PlanTier.ACADEMIC: PlanLimits(
         training_runs=_env_int("PLAN_ACADEMIC_TRAINING_RUNS", 25),
@@ -147,6 +154,7 @@ PLAN_LIMITS: dict[PlanTier, PlanLimits] = {
             "PLAN_ACADEMIC_API_KEY_RATE_LIMIT", 10_000
         ),
         storage_bytes=_env_int("PLAN_ACADEMIC_STORAGE_BYTES", 10 * _GB),
+        live_models=_env_int("PLAN_ACADEMIC_LIVE_MODELS", 2),
     ),
     PlanTier.TEAM: PlanLimits(
         training_runs=_env_int("PLAN_TEAM_TRAINING_RUNS", 250),
@@ -155,6 +163,7 @@ PLAN_LIMITS: dict[PlanTier, PlanLimits] = {
         ai_calls=_env_positive_int("PLAN_TEAM_AI_CALLS", 1_000),
         api_key_rate_limit=_env_positive_int("PLAN_TEAM_API_KEY_RATE_LIMIT", 30_000),
         storage_bytes=_env_int("PLAN_TEAM_STORAGE_BYTES", 50 * _GB),
+        live_models=_env_int("PLAN_TEAM_LIVE_MODELS", 5),
     ),
     PlanTier.ENTERPRISE: PlanLimits(
         training_runs=_env_int("PLAN_ENTERPRISE_TRAINING_RUNS", UNLIMITED),

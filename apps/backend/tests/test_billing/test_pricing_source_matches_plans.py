@@ -107,6 +107,13 @@ def test_published_storage_equals_the_enforced_storage(pricing_source):
 
 
 @pytest.mark.unit
+def test_published_live_models_equal_the_enforced_limit(pricing_source):
+    """The live models the page states are what `live_models.py` enforces."""
+    for tier in PlanTier:
+        assert pricing_source[tier]["live_models"] == plans.PLAN_LIMITS[tier].live_models, tier.name
+
+
+@pytest.mark.unit
 def test_only_pro_has_a_yearly_price_and_it_is_the_adr_price(pricing_source):
     """The yearly price is in the ADR's price cell (`$29 / month or $249 / year`)
     and is the one interval checkout sells besides monthly."""

@@ -15,7 +15,6 @@ APP = Path(__file__).resolve().parents[2] / "app"
 #: Route functions that answer 403 themselves, and why the caller may know the object.
 ROUTE_403 = {
     ("production.py", "_deployed_model"): "the API key authenticated; it is not scoped to that model",
-    ("production.py", "get_model_info"): "the API key authenticated; it is not scoped to that model",
     ("billing.py", "start_checkout"): "names no object: the academic plan needs a verified university account",
 }
 

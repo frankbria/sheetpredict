@@ -9,6 +9,7 @@ import {
   PLANS,
   annualPriceLabel,
   limitLabel,
+  liveModelsLabel,
   priceLabel,
   storageLabel,
   type Metric,
@@ -34,11 +35,12 @@ export const metadata: Metadata = {
 
 const METRICS = Object.keys(METRIC_LABELS) as Metric[]
 
-/** The rows a card lists: the four metered quotas, then storage. */
+/** The rows a card lists: the four metered quotas, then storage and live models. */
 function planRows(plan: Plan): { label: string; value: string }[] {
   return [
     ...METRICS.map((metric) => ({ label: METRIC_LABELS[metric], value: limitLabel(plan.limits[metric]) })),
     { label: 'Storage', value: storageLabel(plan.storage_mb) },
+    { label: 'Live models', value: liveModelsLabel(plan.live_models) },
   ]
 }
 

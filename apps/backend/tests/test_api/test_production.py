@@ -8,6 +8,7 @@ only two routers, so every ``/api/v1/production/*`` request 404'd and the
 ``in [200, 404, 422]`` assertions tested nothing.
 """
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -34,7 +35,10 @@ def _make_model(
     user_id: str = TEST_USER,
     feature_names: list[str] | None = None,
     is_active: bool = True,
+    is_deployed: bool = True,
+    deployed_at: datetime | None = None,
 ) -> MLModel:
+    """A model as serving expects it: deployed, unless a test says otherwise."""
     return MLModel(
         user_id=user_id,
         dataset_id="dataset_123",
@@ -53,6 +57,8 @@ def _make_model(
         model_path="s3://bucket/models/model_123.pkl",
         version="1.0.0",
         is_active=is_active,
+        is_deployed=is_deployed,
+        deployed_at=deployed_at or (datetime.now(UTC) if is_deployed else None),
     )
 
 
@@ -333,7 +339,7 @@ class TestProductionServing:
             headers={"X-API-Key": raw},
         )
         assert resp.status_code == 404
-        assert resp.json()["detail"] == "Model not found or inactive"
+        assert resp.json()["detail"] == "Model not found, inactive or not deployed"
 
     @pytest.mark.asyncio
     async def test_end_to_end_serving_with_real_fitted_model(
@@ -616,6 +622,15 @@ class TestProductionPredictErrorHandling:
     """Production serving predict mirrors the internal /ml twin (issue #264):
     client errors → 422 with a sanitized message, 500 reserved for true faults
     without echoing internal text, and a bounded record cap."""
+
+    @pytest.fixture(autouse=True)
+    def _within_the_live_model_limit(self):
+        """These drive the route with a mocked model and no database; the plan's
+        live-model limit has its own tests (test_live_model_limit.py)."""
+        with patch(
+            "app.api.routes.production.require_within_the_limit", new_callable=AsyncMock
+        ):
+            yield
 
     @staticmethod
     def _api_key() -> MagicMock:

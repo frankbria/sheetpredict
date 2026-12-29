@@ -153,6 +153,9 @@ def test_the_generated_python_client_predicts_against_a_running_server(live_serv
 
     # The serving URL the SDK was generated with is this server's own route.
     assert info["serving_endpoint"] == f"{live_server}/api/v1/production/v1/models/{model_id}"
+    # Only a deployed model is an endpoint (live-model limit, ADR-003 2026-12-29).
+    deploy = session.put(f"/ml/{model_id}/deploy", json={})
+    assert deploy.status_code == 200, deploy.text
 
     namespace: dict = {"__name__": "generated_sdk"}  # not "__main__": skip the file's demo call
     exec(compile(source.text, "generated_sdk.py", "exec"), namespace)  # noqa: S102 - our own generated code
