@@ -12,7 +12,7 @@ Checkout and the customer portal rather than building either.
 """
 
 import logging
-from typing import Any
+from typing import Any, NoReturn
 
 from app.config import settings
 from app.models.subscription import Subscription
@@ -247,6 +247,42 @@ async def retrieve_subscription(subscription_id: str) -> dict[str, Any]:
     return subscription.to_dict()
 
 
+async def retrieve_dispute(dispute_id: str) -> dict[str, Any]:
+    """The dispute as Stripe holds it now, with its charge expanded (#1296).
+
+    The webhook acts on the dispute's *current* status rather than the event's
+    snapshot, so a `closed` delivered before its `created` still ends right; the
+    expanded charge names the customer, which a dispute does not carry itself.
+    """
+    stripe = _client()
+    try:
+        dispute = await _to_thread(stripe.Dispute.retrieve, dispute_id, expand=["charge"])
+    except Exception as exc:  # noqa: BLE001 - narrowed by re-raise below
+        _reraise_provider_error(exc)
+    return dispute.to_dict()
+
+
+async def cancel_subscription(subscription_id: str) -> None:
+    """End a subscription now, so the customer is not billed again (#1296).
+
+    Idempotent: Stripe refuses to cancel a subscription that is already
+    cancelled, so a refusal is checked against the subscription's status and a
+    cancelled one counts as done. Webhook retries rely on that.
+    """
+    stripe = _client()
+    try:
+        await _to_thread(stripe.Subscription.cancel, subscription_id)
+        return
+    except Exception as exc:  # noqa: BLE001 - narrowed below
+        refusal = exc
+    try:
+        current = await _to_thread(stripe.Subscription.retrieve, subscription_id)
+    except Exception:  # noqa: BLE001 - report the cancel failure, not this one
+        _reraise_provider_error(refusal)
+    if current.to_dict().get("status") != "canceled":
+        _reraise_provider_error(refusal)
+
+
 async def create_portal_session(user_id: str, return_url: str) -> dict[str, Any]:
     """A link to Stripe's customer portal for self-service management.
 
@@ -270,7 +306,7 @@ async def create_portal_session(user_id: str, return_url: str) -> dict[str, Any]
     return {"url": session["url"]}
 
 
-def _reraise_provider_error(exc: Exception):
+def _reraise_provider_error(exc: Exception) -> NoReturn:
     """Turn any Stripe failure into BillingProviderError, preserving the cause.
 
     Deliberately catches broadly: the SDK raises a family of types

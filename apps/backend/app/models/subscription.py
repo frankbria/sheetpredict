@@ -186,6 +186,15 @@ class Subscription(Document):
         None, description="`created` of the newest Stripe event applied"
     )
 
+    # Disputes (chargebacks) still open on this tenant's charges (#1296). Any open
+    # dispute suspends the paid tier; the webhook adds and removes ids with raw
+    # writes, which the reconciliation never touches, so its daily repair of the
+    # status cannot lift a suspension. Defaulted so older rows validate.
+    open_disputes: list[str] = Field(
+        default_factory=list,
+        description="Stripe dispute ids still open; any one suspends the paid tier",
+    )
+
     # Written and cleared only by the reconciliation, with raw writes that leave
     # `updated_at` alone, so its race check on repairs is unaffected (#1228).
     stripe_unreachable_since: datetime | None = Field(
@@ -261,6 +270,8 @@ class Subscription(Document):
         """
         if self.status not in (SubscriptionStatus.ACTIVE, SubscriptionStatus.PAST_DUE):
             return False
+        if self.open_disputes:
+            return False  # a chargeback in progress suspends the paid tier (#1296)
         grace = (
             DUNNING_GRACE
             if self.status is SubscriptionStatus.PAST_DUE
