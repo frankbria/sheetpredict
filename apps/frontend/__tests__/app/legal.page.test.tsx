@@ -75,7 +75,7 @@ describe('Privacy Policy', () => {
     // The list is non-trivial and the issue's central risk is an omission, so
     // assert the whole set rather than a sample.
     expect(SUB_PROCESSORS.map((p) => p.name)).toEqual(
-      expect.arrayContaining(['AWS S3', 'MongoDB Atlas', 'OpenAI', 'Stripe', 'Google', 'GitHub']),
+      expect.arrayContaining(['AWS S3', 'Hostinger (Hostinger Operations UAB)', 'MongoDB Atlas', 'OpenAI', 'Stripe', 'Google', 'GitHub']),
     );
     for (const processor of SUB_PROCESSORS) {
       expect(screen.getByRole('cell', { name: processor.name })).toBeInTheDocument();
