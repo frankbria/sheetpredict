@@ -438,6 +438,38 @@ class TestRun:
         assert delivered == ["Your plan is now Pro"]
         assert len(switched) == 1
 
+    async def test_a_subscription_set_to_end_gets_no_notice_and_no_move(
+        self, academic, sent, switched
+    ):
+        await academic(cancel_at_period_end=True)
+        await academic(cancel_at_period_end=True, academic_notice_sent_at=DUE - NOTICE)
+
+        due, _ = await run(apply=True, now=DUE)
+
+        assert sum(due.values()) == 0
+        assert not sent and not switched
+
+    async def test_an_owed_move_is_dropped_when_the_subscription_is_set_to_end(
+        self, academic, sent, switched, monkeypatch
+    ):
+        async def _down(*args):
+            raise stripe_client.BillingProviderError("down")
+
+        monkeypatch.setattr(stripe_client, "switch_subscription_price", _down)
+        user = await academic(academic_notice_sent_at=DUE - NOTICE)
+        await run(apply=True, now=DUE)
+        await Subscription.get_motor_collection().update_one(
+            {"user_id": user}, {"$set": {"cancel_at_period_end": True}}
+        )
+        monkeypatch.setattr(
+            stripe_client, "switch_subscription_price", switched_stub(switched)
+        )
+
+        _, failed = await run(apply=True, now=DUE + timedelta(days=1))
+
+        assert not failed and not switched and not sent
+        assert academic_recheck.MOVE_OWED not in await _row(user)
+
     async def test_an_account_handed_to_support_renews_when_it_signs_in(
         self, academic, sent, switched
     ):

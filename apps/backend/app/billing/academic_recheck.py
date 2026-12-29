@@ -243,11 +243,16 @@ def support_email(user_id: str, case: Case, due: datetime) -> tuple[str, str]:
 # ---------------------------------------------------------------- reading
 
 
+#: Academic, billed and not ending: a subscription set to cancel at period end
+#: brings no further bill, so it gets no notice and is never moved. If the
+#: customer takes the cancellation back, it is re-checked from then on, and a
+#: move still needs a notice 30 days before it.
 _ACADEMIC_ROWS = {
     "plan_tier": PlanTier.ACADEMIC.value,
     "status": {
         "$in": [SubscriptionStatus.ACTIVE.value, SubscriptionStatus.PAST_DUE.value]
     },
+    "cancel_at_period_end": {"$ne": True},
 }
 
 
@@ -381,7 +386,8 @@ async def finish_move(row_id: Any) -> bool:
     """Make an owed move: switch to Pro if not yet switched, then email the customer.
 
     The move belongs to the Stripe subscription it was recorded for. If the row now
-    holds another one (cancelled and bought again), or was cancelled, or moved to a
+    holds another one (cancelled and bought again), or was cancelled or set to end,
+    or moved to a
     plan other than Academic or Pro, the old subscription will bring no Pro bill:
     the marker is dropped and nothing is switched. The marker goes otherwise only
     when the email went out.
@@ -395,6 +401,7 @@ async def finish_move(row_id: Any) -> bool:
         not subscription_id
         or row.get("stripe_subscription_id") != subscription_id
         or row.get("status") == SubscriptionStatus.CANCELED.value
+        or row.get("cancel_at_period_end") is True
         or row.get("plan_tier") not in (PlanTier.ACADEMIC.value, PlanTier.PRO.value)
     ):
         await collection.update_one({"_id": row_id}, {"$unset": _MOVE_FIELDS})
