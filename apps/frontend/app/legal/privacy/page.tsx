@@ -151,8 +151,8 @@ export default function PrivacyPage() {
             and we will check it individually.
           </li>
           <li>
-            <strong>Backups</strong> — database snapshots (hourly for two days, daily for a week,
-            weekly for four weeks) and versioned file storage mean a deleted record can survive in
+            <strong>Backups</strong> — a nightly backup of our database and versioned file storage
+            mean a deleted record can survive in
             backups for up to {COMPANY.backupHorizonDays}{' '}
             days after deletion, after which it is purged. We do not use these copies for anything
             other than disaster recovery.

@@ -72,9 +72,10 @@ describe('Security page', () => {
     expect(text).toContain(`up to ${AI_SAMPLE_ROWS} sample rows`)
   })
 
-  it('says nothing about backups (#299 is not done)', () => {
+  it('says nothing about backups beyond the S3 row that holds them (#299)', () => {
     render(<SecurityPage />)
-    expect(document.body.textContent).not.toMatch(/backup|snapshot/i)
+    const s3 = SUB_PROCESSORS.find((p) => p.name === 'AWS S3')!.purpose
+    expect(document.body.textContent!.replace(s3, '')).not.toMatch(/backup|snapshot/i)
   })
 
   it('renders every sub-processor from the one source, each with its privacy link', () => {

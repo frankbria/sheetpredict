@@ -10,14 +10,15 @@
  * The sub-processor list is a legal claim about where customer data actually
  * goes, so each entry is traceable to code:
  *   AWS S3          app/services/s3_service.py
- *   MongoDB Atlas   app/main.py (Beanie/Motor)
  *   OpenAI          app/services/dataset_summarization.py (5 sample rows)
  *   Stripe          app/api/routes/billing.py
  *   Google/GitHub   apps/frontend/auth.ts
  *   Sentry          lib/observability/sentry.ts, app/observability.py
  *   Resend          app/services/email_service.py (job notifications, #494)
- * Redis is deliberately absent: it runs on our own infrastructure, so it is a
- * hosting component rather than a third party receiving customer data.
+ * MongoDB and Redis are deliberately absent: both run in containers on our own
+ * server, so they are hosting components rather than third parties receiving
+ * customer data. The nightly database backup goes to S3, which is why the S3
+ * row names it.
  */
 
 export const COMPANY = {
@@ -37,10 +38,10 @@ export const COMPANY = {
   /** Money-back window on a customer's first paid charge, in days. */
   refundWindowDays: 14,
   /**
-   * Longest a deleted record can survive in backups: Atlas keeps weekly
-   * snapshots for 4 weeks and S3 purges noncurrent versions at 30 days
-   * (docs/ops/DATA_ERASURE_AND_BACKUP_RUNBOOK.md), so 35 days is the
-   * honest ceiling rather than a round number.
+   * Longest a deleted record can survive in backups: a lifecycle rule expires
+   * each nightly database dump after 35 days and S3 purges noncurrent file
+   * versions at 30 days (docs/ops/DATA_ERASURE_AND_BACKUP_RUNBOOK.md), so 35
+   * days is the honest ceiling rather than a round number.
    */
   backupHorizonDays: 35,
   effectiveDate: 'September 9, 2026',
@@ -57,13 +58,9 @@ export interface SubProcessor {
 export const SUB_PROCESSORS: readonly SubProcessor[] = [
   {
     name: 'AWS S3',
-    purpose: 'Stores your uploaded dataset files and trained model artifacts.',
+    purpose:
+      'Stores your uploaded dataset files and trained model artifacts, and the encrypted nightly backup of our database.',
     privacyUrl: 'https://aws.amazon.com/privacy/',
-  },
-  {
-    name: 'MongoDB Atlas',
-    purpose: 'Stores your account record, dataset metadata, and job history.',
-    privacyUrl: 'https://www.mongodb.com/legal/privacy-policy',
   },
   {
     name: 'OpenAI',
