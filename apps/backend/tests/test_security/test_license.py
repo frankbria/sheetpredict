@@ -111,3 +111,54 @@ def test_legal_pages_name_the_same_entity_as_the_license() -> None:
         f"'{HOLDER}'. The Terms and Privacy pages render this string, so the two "
         f"must agree — change both or neither."
     )
+
+
+# ── One business on every surface (#1297) ────────────────────────────────
+# The site, the emails and the Stripe account must name the same operator. The
+# consulting business's trade name once stood on the Terms, Privacy Policy, NOTICE
+# and README; a customer who sees a different name on the site, the receipt and the
+# card statement is more likely to dispute the charge.
+OPERATOR = "Noatak Enterprises, LLC, dba SheetPredict"
+_DBA = re.compile(r"Noatak Enterprises, LLC,? dba ([A-Za-z][\w-]*)")
+
+
+def _tracked_text_files() -> list[Path]:
+    import subprocess
+
+    listed = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=REPO_ROOT, capture_output=True, check=True
+    )
+    return [REPO_ROOT / name for name in listed.stdout.decode().split("\0") if name]
+
+
+def test_the_legal_pages_name_the_operator_exactly() -> None:
+    src = COMPANY_TS.read_text(encoding="utf-8")
+    assert f"legalEntity: '{OPERATOR}'" in src
+
+
+def test_no_tracked_file_names_another_trade_name_for_the_operator() -> None:
+    offenders = []
+    for path in _tracked_text_files():
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
+            continue
+        for match in _DBA.finditer(text):
+            if match.group(1) != "SheetPredict":
+                offenders.append(f"{path.relative_to(REPO_ROOT)}: dba {match.group(1)}")
+    assert not offenders, f"the operator is '{OPERATOR}' everywhere (#1297): {offenders}"
+
+
+def test_the_trade_name_pattern_catches_the_old_name() -> None:
+    old = "Noatak Enterprises, LLC, " + "dba Bria Strategy Group"  # split so this file passes
+    assert _DBA.search(old).group(1) == "Bria"
+    assert _DBA.search(OPERATOR).group(1) == "SheetPredict"
+
+
+def test_support_mail_is_on_the_product_domain() -> None:
+    from app.config import SUPPORT_EMAIL
+
+    src = COMPANY_TS.read_text(encoding="utf-8")
+    assert SUPPORT_EMAIL == "support@sheetpredict.app"
+    assert "supportEmail: 'support@sheetpredict.app'" in src
+    assert "privacyEmail: 'privacy@sheetpredict.app'" in src

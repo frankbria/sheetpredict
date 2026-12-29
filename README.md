@@ -265,7 +265,7 @@ Licensed under the [GNU Affero General Public License v3.0 or later](LICENSE). S
 
 If you run a modified copy as a network service, the AGPL asks you to offer its users your source (section 13), as the hosted service does with the "Source" link in its footer. Releases published between 2026-10-16 and 2026-12-28 were licensed under Apache-2.0 and stay so for anyone who took them then.
 
-Copyright © 2025-2026 Noatak Enterprises, LLC, dba Bria Strategy Group
+Copyright © 2025-2026 Noatak Enterprises, LLC, dba SheetPredict
 
 ## Author
 

@@ -103,7 +103,7 @@ describe('Privacy Policy', () => {
   it('is dated by its own latest change, not the Terms date (#1111, #494)', () => {
     const { container } = render(<PrivacyPage />);
     expect(container.textContent).toContain(`Effective ${COMPANY.privacyEffectiveDate}`);
-    expect(COMPANY.privacyEffectiveDate).toBe('November 14, 2026');
+    expect(COMPANY.privacyEffectiveDate).toBe('December 29, 2026');
   });
 
   it('lists the notification setting among what account erasure keeps (#494)', () => {
