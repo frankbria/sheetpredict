@@ -150,6 +150,6 @@ describe('Help page', () => {
       'href',
       `mailto:${COMPANY.supportEmail}`,
     )
-    expect(region.textContent).toContain('We reply within 48 business hours.')
+    expect(region.textContent).toContain('We reply within two business days.')
   })
 })

@@ -10,7 +10,7 @@ export function ContactAnswer() {
       <h2 id="contact-heading">How do I contact support?</h2>
       <p>
         Email <a href={`mailto:${COMPANY.supportEmail}`}>{COMPANY.supportEmail}</a> about billing,
-        refunds, your account or anything in the product. We reply within 48 business hours.
+        refunds, your account or anything in the product. We reply within two business days.
       </p>
       <p>
         For questions about your personal data or to exercise your privacy rights, email{' '}
