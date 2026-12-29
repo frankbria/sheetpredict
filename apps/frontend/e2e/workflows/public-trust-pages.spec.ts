@@ -40,7 +40,7 @@ test.describe('trust pages are public (#772)', () => {
     expect(response.status()).toBe(200);
     const body = await response.text();
     expect(body).toContain(`mailto:${COMPANY.supportEmail}`);
-    expect(body).toMatch(new RegExp(`${COMPANY.refundWindowDays}(?:<!-- -->)? days`));
+    expect(body).toMatch(new RegExp(`${COMPANY.refundWindowDays}(?:<!-- -->)? (?:<!-- -->)?days`));
     expect(body).toContain('aria-label="Public"');
     expect(body).not.toContain('aria-label="Sidebar"');
     expect(gluedBoundaries(body)).toEqual([]);
