@@ -653,8 +653,9 @@ jobs:
     # Dependabot triage. The known-fixable CVE tail (cryptography/pillow/lxml/
     # pyarrow/idna/pygments/python-dotenv/pyasn1/ecdsa/pytest/pymongo) was bumped to
     # fixed releases, and python-jose (unpatched critical CVE, with the unfixable
-    # `ecdsa` timing advisory under it) was replaced by PyJWT (#844), so nothing is
-    # ignored: a red job is a new finding.
+    # `ecdsa` timing advisory under it) was replaced by PyJWT (#844). The only
+    # ignores are the advisories with no fixed release that the app cannot reach,
+    # each named with its reason at the step (#1311): a red job is a new finding.
     name: Security Audit (pip-audit + npm audit)
     timeout-minutes: 10
     runs-on: ubuntu-latest
@@ -670,7 +671,20 @@ jobs:
         run: |
           uv export --frozen --no-emit-project --no-hashes \
             --format requirements-txt -o requirements-audit.txt
-          uvx pip-audit -r requirements-audit.txt
+          # Ignored advisories have no fixed release (re-check when one ships):
+          # - CVE-2026-92786 (GHSA-fhjh-xqqj-cjf5), lightgbm <=4.7.0: out-of-bounds
+          #   write when SHAP-predicting with a crafted *text model*. The app never
+          #   loads a model it did not train: models are trained in-process and
+          #   only read back from our bucket after the HMAC check in
+          #   model_storage.py::_verify_and_load (#266); no route accepts a model
+          #   file (uploads are .csv/.xlsx/.xls datasets only).
+          # - CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9), pillow <=13.0.0: ImageMath
+          #   INT32_MIN / -1 crash. Pillow is only matplotlib's dependency (via
+          #   prophet); nothing in app/ or in matplotlib/prophet imports PIL's
+          #   ImageMath, and the app accepts no image uploads.
+          uvx pip-audit -r requirements-audit.txt \
+            --ignore-vuln CVE-2026-92786 \
+            --ignore-vuln CVE-2026-137940
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: ${{ !cancelled() }}
         with:
@@ -682,10 +696,14 @@ jobs:
         working-directory: apps/frontend
         # Fails on high/critical in the production tree, which is what reaches
         # the running image. The full tree (dev tooling included) is printed but
-        # does not fail the step: GHSA-vfj7-8cjw-p6xm (braces <=3.0.3, every
-        # release) has no upstream fix and reaches us only through
-        # eslint-config-next's lint tooling, so a full-tree gate would stay red
-        # until upstream ships and stop meaning "something new".
+        # does not fail the step, because dev-only advisories with no compatible
+        # fix would keep a full-tree gate red and stop it meaning "something new".
+        # Current case (#1311): GHSA-wp8c-jm64-5g84 (parse5 <8.1.1 DoS) reaches us
+        # only through jest-environment-jsdom (jsdom 26 and @types/jsdom 21 pin
+        # parse5 ^7), i.e. the unit-test DOM, which parses only our own test
+        # renders and is absent from `npm ls --omit=dev`. The fix needs jsdom
+        # >=27.0.1, which jest-environment-jsdom 30.5.2 does not accept; forcing
+        # it changes accessible-name results and fails 22 tests in 2 suites.
         run: |
           npm audit --audit-level=high || true
           npm audit --omit=dev --audit-level=high
