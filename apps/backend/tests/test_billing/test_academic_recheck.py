@@ -145,6 +145,23 @@ class TestEmails:
         assert academic_recheck.PRO_PRICE == f"${price['pro']}"
 
 
+def switched_stub(calls):
+    async def _switch(subscription_id, price_id):
+        calls.append((subscription_id, price_id))
+
+    return _switch
+
+
+def test_the_header_does_not_count_owed_moves_as_academic_subscriptions():
+    from collections import Counter
+
+    lines = report(
+        Counter({"nothing due": 2, academic_recheck.OWED: 1}), Counter(), True
+    )
+    assert lines[0] == "academic subscriptions: 2"
+    assert f"{academic_recheck.OWED}: 1" in lines
+
+
 def test_the_report_holds_counts_only():
     from collections import Counter
 
@@ -361,6 +378,65 @@ class TestRun:
         row = await _row(user)
         assert academic_recheck.MOVE_OWED not in row
         assert "academic_handled_at" not in row and not sent
+
+    async def test_an_owed_move_never_switches_a_subscription_bought_again(
+        self, academic, sent, switched, monkeypatch
+    ):
+        async def _down(*args):
+            raise stripe_client.BillingProviderError("down")
+
+        monkeypatch.setattr(stripe_client, "switch_subscription_price", _down)
+        user = await academic(academic_notice_sent_at=DUE - NOTICE)
+        await run(apply=True, now=DUE)
+
+        # Cancelled and bought again: the webhook writes the new subscription id
+        # and stamps it afresh; the owed marker for the old one survives.
+        await Subscription.get_motor_collection().update_one(
+            {"user_id": user},
+            {
+                "$set": {
+                    "stripe_subscription_id": "sub_bought_again",
+                    "academic_qualified_at": DUE + timedelta(hours=1),
+                },
+                "$unset": {"academic_notice_sent_at": "", "academic_handled_at": ""},
+            },
+        )
+        monkeypatch.setattr(
+            stripe_client, "switch_subscription_price", switched_stub(switched)
+        )
+        _, failed = await run(apply=True, now=DUE + timedelta(days=1))
+
+        assert not failed and not switched and not sent
+        assert academic_recheck.MOVE_OWED not in await _row(user)
+
+    async def test_a_renewal_after_the_switch_keeps_the_owed_email(
+        self, academic, monkeypatch, switched
+    ):
+        outcome = {"provider": False}
+        delivered: list[str] = []
+
+        async def _flaky(to, subject, text, *, idempotency_key, headers=None):
+            if outcome["provider"]:
+                delivered.append(subject)
+            return outcome["provider"]
+
+        monkeypatch.setattr(academic_recheck.email_service, "send", _flaky)
+        users = Subscription.get_motor_collection().database["users"]
+        user = await academic(academic_notice_sent_at=DUE - NOTICE)
+        await run(apply=True, now=DUE)  # switched; the email failed
+        assert (await _row(user))[academic_recheck.MOVE_SWITCHED] is not None
+
+        # Signs in before the webhook has moved the row to Pro.
+        await users.update_one(
+            {"_id": ObjectId(user)},
+            {"$set": {"verified_email": "ada@ox.ac.uk", "verified_email_at": DUE}},
+        )
+        outcome["provider"] = True
+        due, _ = await run(apply=True, now=DUE + timedelta(days=1))
+
+        assert due["renew"] == 0
+        assert delivered == ["Your plan is now Pro"]
+        assert len(switched) == 1
 
     async def test_an_account_handed_to_support_renews_when_it_signs_in(
         self, academic, sent, switched

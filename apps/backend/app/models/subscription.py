@@ -242,6 +242,12 @@ class Subscription(Document):
     academic_pro_move_due: datetime | None = Field(
         None, description="The re-check date the owed move's email states"
     )
+    academic_pro_move_subscription_id: str | None = Field(
+        None, description="The Stripe subscription the owed move to Pro is for"
+    )
+    academic_pro_move_switched_at: datetime | None = Field(
+        None, description="When Stripe made the owed move; only its email is left"
+    )
 
     # Written and cleared only by the reconciliation, with raw writes that leave
     # `updated_at` alone, so its race check on repairs is unaffected (#1228).

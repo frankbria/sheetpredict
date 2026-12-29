@@ -60,6 +60,12 @@ REMINDER = timedelta(days=7)
 #: the row leaves Academic: a later run finishes the move and its email.
 MOVE_OWED = "academic_pro_move_owed_at"
 MOVE_DUE = "academic_pro_move_due"
+#: The Stripe subscription the owed move is for, and when Stripe made it.
+MOVE_SUBSCRIPTION = "academic_pro_move_subscription_id"
+MOVE_SWITCHED = "academic_pro_move_switched_at"
+_MOVE_FIELDS = dict.fromkeys(
+    (MOVE_OWED, MOVE_DUE, MOVE_SUBSCRIPTION, MOVE_SWITCHED), ""
+)
 
 #: Prices the emails state, from the plan list (`lib/billing/plans.json`).
 ACADEMIC_PRICE = "$8"
@@ -92,6 +98,7 @@ class Case:
     handled_at: datetime | None = None
     verified_at: datetime | None = None
     verified_domain: str | None = None
+    move_switched: bool = False
 
     @property
     def automatic(self) -> bool:
@@ -122,6 +129,8 @@ def decide(case: Case, now: datetime) -> Action:
     due = due_date(case)
     if due is None or case.qualified_at is None:
         return Action.STAMP
+    if case.move_switched:
+        return Action.WAIT  # Stripe has made the move; only its email is owed
     # Renewal first: an account handed to support that then signs in is confirmed.
     if _renewed(case, case.qualified_at + TERM):
         return Action.RENEW
@@ -270,6 +279,7 @@ def case_of(row: dict[str, Any], account: dict[str, Any]) -> Case:
         handled_at=_when(row.get("academic_handled_at")),
         verified_at=_when(account.get("verified_email_at")),
         verified_domain=university_domain(account.get("verified_email")),
+        move_switched=row.get(MOVE_SWITCHED) is not None,
     )
 
 
@@ -322,7 +332,7 @@ async def _renew(row: dict[str, Any], account: dict[str, Any]) -> bool:
                 "academic_notice_sent_at": "",
                 "academic_reminder_sent_at": "",
                 "academic_handled_at": "",
-                MOVE_OWED: "",
+                **_MOVE_FIELDS,
             },
         },
     )
@@ -356,7 +366,12 @@ async def _move(row: dict[str, Any], case: Case, now: datetime) -> bool:
     clears when the row leaves Academic, so a switch or an email that fails here is
     finished by a later run (`finish_move`), whatever the row's tier is by then.
     """
-    owed = {MOVE_OWED: now, MOVE_DUE: due_date(case) or now, "academic_handled_at": now}
+    owed = {
+        MOVE_OWED: now,
+        MOVE_DUE: due_date(case) or now,
+        MOVE_SUBSCRIPTION: row.get("stripe_subscription_id"),
+        "academic_handled_at": now,
+    }
     if not await _mark(row, {"$set": owed}):
         return False
     return await finish_move(row["_id"])
@@ -365,40 +380,46 @@ async def _move(row: dict[str, Any], case: Case, now: datetime) -> bool:
 async def finish_move(row_id: Any) -> bool:
     """Make an owed move: switch to Pro if not yet switched, then email the customer.
 
-    The marker goes only when the email went out. A row cancelled meanwhile owes
-    nothing (no Pro bill will come); a row that is no longer Academic or Pro (the
-    customer chose another plan) is not switched and only clears the marker.
+    The move belongs to the Stripe subscription it was recorded for. If the row now
+    holds another one (cancelled and bought again), or was cancelled, or moved to a
+    plan other than Academic or Pro, the old subscription will bring no Pro bill:
+    the marker is dropped and nothing is switched. The marker goes otherwise only
+    when the email went out.
     """
     collection = Subscription.get_motor_collection()
     row = await collection.find_one({"_id": row_id, MOVE_OWED: {"$exists": True}})
     if row is None:
         return True
-    tier = row.get("plan_tier")
-    if row.get("status") == SubscriptionStatus.CANCELED.value or tier not in (
-        PlanTier.ACADEMIC.value,
-        PlanTier.PRO.value,
+    subscription_id = row.get(MOVE_SUBSCRIPTION)
+    if (
+        not subscription_id
+        or row.get("stripe_subscription_id") != subscription_id
+        or row.get("status") == SubscriptionStatus.CANCELED.value
+        or row.get("plan_tier") not in (PlanTier.ACADEMIC.value, PlanTier.PRO.value)
     ):
-        await collection.update_one(
-            {"_id": row_id}, {"$unset": {MOVE_OWED: "", MOVE_DUE: ""}}
-        )
+        await collection.update_one({"_id": row_id}, {"$unset": _MOVE_FIELDS})
         return True
-    if tier == PlanTier.ACADEMIC.value:
+    if (
+        row.get(MOVE_SWITCHED) is None
+        and row.get("plan_tier") == PlanTier.ACADEMIC.value
+    ):
         price = stripe_client.price_for(PlanTier.PRO, "month")
-        subscription_id = row.get("stripe_subscription_id")
-        if not price or not subscription_id:
+        if not price:
             return False
         await stripe_client.switch_subscription_price(subscription_id, price)
+        await collection.update_one(
+            {"_id": row_id, MOVE_SUBSCRIPTION: subscription_id},
+            {"$set": {MOVE_SWITCHED: datetime.now(UTC)}},
+        )
     account = await _account(row["user_id"])
     due = _when(row.get(MOVE_DUE)) or _when(row.get(MOVE_OWED)) or datetime.now(UTC)
     message = moved_email(due, _when(row.get("current_period_end")))
-    key = f"academic-moved:{row.get('stripe_subscription_id')}:{due.isoformat()}"
+    key = f"academic-moved:{subscription_id}:{due.isoformat()}"
     to = account.get("email")
     if not to or not await email_service.send(to, *message, idempotency_key=key):
         logger.error("Academic re-check owes a moved-to-Pro email it could not send")
         return False
-    await collection.update_one(
-        {"_id": row_id}, {"$unset": {MOVE_OWED: "", MOVE_DUE: ""}}
-    )
+    await collection.update_one({"_id": row_id}, {"$unset": _MOVE_FIELDS})
     return True
 
 
@@ -489,7 +510,7 @@ async def _finish_owed_moves(
 def report(due: Counter[str], failed: Counter[str], applied: bool) -> list[str]:
     """The run's output: counts only."""
     lines = [
-        f"academic subscriptions: {sum(due.values())}",
+        f"academic subscriptions: {sum(n for name, n in due.items() if name != OWED)}",
         f"applied: {'yes' if applied else 'no (dry run)'}",
     ]
     lines += [f"{action.value}: {due[action.value]}" for action in Action]
