@@ -143,13 +143,13 @@ describe('Help page', () => {
     )
   })
 
-  it('gives the support address and makes no response-time promise', () => {
+  it('gives the support address with the reply time the owner set', () => {
     render(<HelpPage />)
     const region = answer(/contact support/i)
     expect(within(region).getByRole('link', { name: COMPANY.supportEmail })).toHaveAttribute(
       'href',
       `mailto:${COMPANY.supportEmail}`,
     )
-    expect(region.textContent).not.toMatch(/\b(hours?|business days?|within \d+)\b/i)
+    expect(region.textContent).toContain('We reply within two business days.')
   })
 })
