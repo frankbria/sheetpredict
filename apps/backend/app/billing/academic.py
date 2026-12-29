@@ -19,6 +19,7 @@ import logging
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 from bson import ObjectId
 
@@ -72,10 +73,11 @@ _QUALIFICATION_FIELDS = (
     "academic_qualified_at",
     "academic_domain",
     "academic_workspace",
+    "academic_subscription_id",
 )
 
 
-async def _verified_account(user_id: str) -> dict:
+async def _verified_account(user_id: str) -> dict[str, Any]:
     """The `users` row's verified-address fields, or {} for a non-ObjectId id."""
     if not ObjectId.is_valid(user_id):
         return {}
@@ -84,13 +86,32 @@ async def _verified_account(user_id: str) -> dict:
     return await users.find_one({"_id": ObjectId(user_id)}, projection) or {}
 
 
-async def record_academic_qualification(user_id: str) -> None:
-    """Stamp, once, when and how the tenant qualified for Academic.
+# A row is on Academic now: the tier says so and it is not cancelled. Both helpers
+# re-check this in their own filter, so a hook that runs late (two events for one
+# tenant in flight at once) cannot stamp a row a newer event moved off Academic, nor
+# clear a stamp a newer Academic event wrote.
+_ON_ACADEMIC = {
+    "plan_tier": PlanTier.ACADEMIC.value,
+    "status": {"$ne": SubscriptionStatus.CANCELED.value},
+}
+_OFF_ACADEMIC = {
+    "$or": [
+        {"plan_tier": {"$ne": PlanTier.ACADEMIC.value}},
+        {"status": SubscriptionStatus.CANCELED.value},
+    ]
+}
 
-    First write wins (the filter matches only an unstamped row), so a later
-    subscription event never moves the 12-month clock. The domain and Workspace come
-    from the provider-verified record that the checkout's eligibility check read.
-    Never raises: the webhook must still record the subscription.
+
+async def record_academic_qualification(user_id: str) -> None:
+    """Stamp when and how the tenant qualified for Academic, once per subscription.
+
+    The stamp names the Stripe subscription it was made for. It is written when the
+    row is on Academic and either unstamped or stamped for another subscription, so
+    a later event on the same subscription never moves the 12-month clock, and a new
+    purchase qualifies afresh even where a cancellation reached this row without the
+    webhook (the daily reconciliation). The domain and Workspace come from the
+    provider-verified record as it stands when the webhook applies the event. Never
+    raises: the webhook must still record the subscription; a failure is an ERROR.
     """
     try:
         account = await _verified_account(user_id)
@@ -99,21 +120,41 @@ async def record_academic_qualification(user_id: str) -> None:
             "academic_domain": university_domain(account.get("verified_email")),
             "academic_workspace": account.get("verified_email_workspace"),
         }
+        literal = {name: {"$literal": value} for name, value in stamp.items()}
+        unstamped_here = {
+            "$or": [
+                {"academic_qualified_at": None},
+                {
+                    "$expr": {
+                        "$ne": ["$academic_subscription_id", "$stripe_subscription_id"]
+                    }
+                },
+            ]
+        }
         await Subscription.get_motor_collection().update_one(
-            {"user_id": user_id, "academic_qualified_at": None}, {"$set": stamp}
+            {"user_id": user_id, **_ON_ACADEMIC, **unstamped_here},
+            [
+                {
+                    "$set": {
+                        **literal,
+                        "academic_subscription_id": "$stripe_subscription_id",
+                    }
+                }
+            ],
         )
     except Exception:
-        logger.warning("Failed to record the Academic qualification", exc_info=True)
+        logger.error("Failed to record the Academic qualification", exc_info=True)
 
 
 async def forget_academic_qualification(user_id: str) -> None:
-    """Clear the stamp once the tenant is no longer on Academic. Never raises."""
+    """Clear the stamp of a row no longer on Academic. Never raises."""
     try:
         await Subscription.get_motor_collection().update_one(
-            {"user_id": user_id}, {"$unset": dict.fromkeys(_QUALIFICATION_FIELDS, "")}
+            {"user_id": user_id, **_OFF_ACADEMIC},
+            {"$unset": dict.fromkeys(_QUALIFICATION_FIELDS, "")},
         )
     except Exception:
-        logger.warning("Failed to clear the Academic qualification", exc_info=True)
+        logger.error("Failed to clear the Academic qualification", exc_info=True)
 
 
 async def track_academic_qualification(
