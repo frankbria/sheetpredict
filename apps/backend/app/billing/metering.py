@@ -284,11 +284,7 @@ async def refund(
 
 
 def _refund_update(
-    user_id: str,
-    metric: str,
-    amount: int,
-    period_key: str | None,
-    refund_id: str | None,
+    user_id: str, metric: str, amount: int, period_key: str | None, refund_id: str | None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The filter and update for `refund`: clamped at zero, and once per `refund_id`."""
     match: dict[str, Any] = {
@@ -297,10 +293,7 @@ def _refund_update(
         "metric": metric,
         "units": {"$gte": amount},
     }
-    change: dict[str, Any] = {
-        "$inc": {"units": -amount},
-        "$set": {"updated_at": datetime.now(UTC)},
-    }
+    change: dict[str, Any] = {"$inc": {"units": -amount}, "$set": {"updated_at": datetime.now(UTC)}}
     if refund_id:
         # shortcut: the list grows by one id per crash-safe refund in the period, and a
         # period's record is never read whole on a hot path; prune it if that changes.
@@ -336,7 +329,9 @@ async def usage_for(
     return doc.units if doc else 0
 
 
-async def usage_summary(user_id: str, moment: datetime | None = None) -> dict[str, int]:
+async def usage_summary(
+    user_id: str, moment: datetime | None = None
+) -> dict[str, int]:
     """Every metered counter for this tenant in the current period.
 
     Metrics with no record read as 0 rather than being absent, so a caller can

@@ -25,30 +25,16 @@ def owed(user_id: str, metric: str, amount: int, period_key: str) -> dict[str, A
     """The `refunds_owed` entry for a job whose settling write owes this refund. Its id
     is its own: the settling write is exclusive, so only a re-pay of this record can
     meet it again."""
-    return {
-        "user_id": user_id,
-        "metric": metric,
-        "amount": amount,
-        "period_key": period_key,
-        "id": uuid4().hex,
-    }
+    return {"user_id": user_id, "metric": metric, "amount": amount, "period_key": period_key, "id": uuid4().hex}
 
 
-async def settle(
-    collection: AsyncIOMotorCollection, row: dict[str, Any], refund: dict[str, Any]
-) -> None:
+async def settle(collection: AsyncIOMotorCollection, row: dict[str, Any], refund: dict[str, Any]) -> None:
     """Pay `refund`, then remove it from the row `row` matches."""
     paid = refund["amount"] <= 0 or await metering.refund(
-        refund["user_id"],
-        refund["metric"],
-        refund["amount"],
-        refund["period_key"],
-        refund_id=refund["id"],
+        refund["user_id"], refund["metric"], refund["amount"], refund["period_key"], refund_id=refund["id"]
     )
     if paid:
-        await collection.update_one(
-            row, {"$pull": {"refunds_owed": {"id": refund["id"]}}}
-        )
+        await collection.update_one(row, {"$pull": {"refunds_owed": {"id": refund["id"]}}})
 
 
 async def settle_pending(collection: AsyncIOMotorCollection) -> int:
@@ -57,9 +43,7 @@ async def settle_pending(collection: AsyncIOMotorCollection) -> int:
     shortcut: an unindexed scan of the job collection on each reaper pass, cheap while
     job rows number in the thousands; add a partial index on `refunds_owed` if they grow."""
     count = 0
-    async for row in collection.find(
-        {"refunds_owed.0": {"$exists": True}}, {"refunds_owed": 1}
-    ):
+    async for row in collection.find({"refunds_owed.0": {"$exists": True}}, {"refunds_owed": 1}):
         for refund in row["refunds_owed"]:
             await settle(collection, {"_id": row["_id"]}, refund)
             count += 1

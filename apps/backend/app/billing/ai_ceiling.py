@@ -33,9 +33,7 @@ GLOBAL_TENANT = "__global__"
 #: Sized in ADR-003 ("Aggregate exposure"): 500 calls/day at the worst-case
 #: $0.12/call is a $60/day ($1 800/month) ceiling on the whole AI bill.
 DEFAULT_DAILY_CEILING = 500
-AI_CALLS_DAILY_CEILING = _env_positive_int(
-    "AI_CALLS_DAILY_CEILING", DEFAULT_DAILY_CEILING
-)
+AI_CALLS_DAILY_CEILING = _env_positive_int("AI_CALLS_DAILY_CEILING", DEFAULT_DAILY_CEILING)
 
 _alerted_day: str | None = None
 
@@ -49,9 +47,7 @@ async def admit() -> bool:
     """Spend one unit of today's global budget. False once it is gone."""
     global _alerted_day
     day = day_key()
-    if await metering.consume(
-        GLOBAL_TENANT, "ai_calls", AI_CALLS_DAILY_CEILING, period_key=day
-    ):
+    if await metering.consume(GLOBAL_TENANT, "ai_calls", AI_CALLS_DAILY_CEILING, period_key=day):
         ai_calls_admitted.inc()
         return True
 

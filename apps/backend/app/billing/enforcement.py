@@ -55,7 +55,9 @@ def _period_reset() -> str:
     return datetime(year, month, 1, tzinfo=UTC).isoformat()
 
 
-async def reserve(request: Request, user_id: str, metric: str, amount: int = 1) -> None:
+async def reserve(
+    request: Request, user_id: str, metric: str, amount: int = 1
+) -> None:
     """Reserve `amount` units of `metric` for this tenant, or raise 402.
 
     Records the reservation — including the period it was taken from — on the
