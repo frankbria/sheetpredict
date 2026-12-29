@@ -11,7 +11,7 @@ from bson import ObjectId
 from app.api.routes.billing import ACADEMIC_NEEDS_UNIVERSITY, ACADEMIC_NOT_OPEN
 from app.auth.nextauth_auth import get_current_user_id
 from app.billing import stripe_client
-from app.billing.academic import university_domain
+from app.billing.academic import listed_university_domains, university_domain
 from app.config import settings
 from app.main import app
 from app.models.subscription import Subscription
@@ -33,6 +33,13 @@ BODY = {
         ("ada@ox.ac.uk", "ox.ac.uk"),
         ("Ada@Student.Unimelb.EDU.AU", "student.unimelb.edu.au"),
         ("ada@u-tokyo.ac.jp", "u-tokyo.ac.jp"),
+        ("ada@ethz.ch", "ethz.ch"),
+        ("ada@student.ethz.ch", "student.ethz.ch"),
+        ("ada@TUM.de", "tum.de"),
+        ("ada@utoronto.ca", "utoronto.ca"),
+        ("ada@ethz.ch.example.com", None),
+        ("ada@notethz.ch", None),
+        ("ada@ch", None),
         ("ada@gmail.com", None),
         ("ada@ac.uk", None),
         ("ada@edu.au", None),
@@ -48,6 +55,36 @@ BODY = {
 )
 def test_university_domain(address, domain):
     assert university_domain(address) == domain
+
+
+def test_the_domain_list_holds_no_shared_suffix():
+    """A listed `com.xx` or `ac.xx` would admit every address under it."""
+    listed = listed_university_domains()
+    shared = {"ac", "co", "com", "edu", "gov", "net", "org", "sch"}
+    assert len(listed) > 10_000
+    assert not [
+        d for d in listed if len(d.split(".")) == 2 and d.split(".")[0] in shared
+    ]
+    assert not [d for d in listed if "." not in d or d != d.strip().lower()]
+    free_mail = {
+        "gmail.com",
+        "googlemail.com",
+        "outlook.com",
+        "hotmail.com",
+        "live.com",
+        "yahoo.com",
+        "icloud.com",
+        "aol.com",
+        "proton.me",
+        "protonmail.com",
+        "gmx.de",
+        "web.de",
+        "mail.ru",
+        "yandex.ru",
+        "qq.com",
+        "163.com",
+    }
+    assert not listed & free_mail
 
 
 @pytest.fixture
@@ -152,9 +189,13 @@ class TestAcademicCheckout:
 class TestStatusReportsAcademic:
     @pytest.fixture(autouse=True)
     def _priced(self, monkeypatch):
-        monkeypatch.setattr(settings, "STRIPE_PRICE_ACADEMIC", "price_acad", raising=False)
+        monkeypatch.setattr(
+            settings, "STRIPE_PRICE_ACADEMIC", "price_acad", raising=False
+        )
 
-    async def test_open_and_eligible(self, async_authorized_client, account, monkeypatch):
+    async def test_open_and_eligible(
+        self, async_authorized_client, account, monkeypatch
+    ):
         monkeypatch.setattr(settings, "ACADEMIC_CHECKOUT_ENABLED", True)
         await account(verified_email="ada@mit.edu")
 
@@ -163,7 +204,9 @@ class TestStatusReportsAcademic:
         assert body["academic_open"] is True
         assert body["academic_eligible"] is True
 
-    async def test_closed_and_not_eligible(self, async_authorized_client, account, monkeypatch):
+    async def test_closed_and_not_eligible(
+        self, async_authorized_client, account, monkeypatch
+    ):
         monkeypatch.setattr(settings, "ACADEMIC_CHECKOUT_ENABLED", False)
         await account(email="ada@mit.edu")
 
