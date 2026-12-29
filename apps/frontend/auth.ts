@@ -12,6 +12,7 @@ import { isAdminEmail } from "./lib/admin-allowlist"
 import { assertAuthConfig, assertDatabaseConfig } from "./lib/auth-config"
 import { resolveExtraTestIdentity } from "./lib/test-credentials"
 import { recordAccountCreated } from "./lib/product-events"
+import { accountCheckDue, accountExists } from "./lib/account-exists"
 
 // Fail fast (issue #271): in production, refuse to start when OAuth creds or
 // NEXTAUTH_SECRET are missing instead of silently running with dummy/weak auth.
@@ -111,6 +112,13 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       const { accessToken: _legacy, access_token: _legacySnake, ...rest } = token as Record<string, unknown>
       void _legacy
       void _legacySnake
+      // A closed account (#1298) has no `users` row: end the session (null clears
+      // the cookie and mints no API token). Checked once per interval, not per read.
+      const now = Math.floor(Date.now() / 1000)
+      if (typeof rest.id === 'string' && accountCheckDue(rest.accountCheckedAt, now)) {
+        if (!(await accountExists(client, rest.id))) return null
+        rest.accountCheckedAt = now
+      }
       return rest
     },
     async session({ session, token }) {

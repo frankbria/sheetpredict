@@ -26,6 +26,23 @@ describe('erasureApi (#482)', () => {
     expect(url).toContain('/datasets/a%20b%2Fc/erase');
   });
 
+  it('POSTs the account-close endpoint (#1298)', async () => {
+    await erasureApi.closeAccount();
+    const [url, init] = (global.fetch as jest.Mock).mock.calls[0];
+    expect(url).toMatch(/\/api\/v1\/users\/me\/close$/);
+    expect(init.method).toBe('POST');
+  });
+
+  it('words a 503 on close, since the backend 5xx body is generic', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({ ok: false, status: 503 });
+    await expect(erasureApi.closeAccount()).rejects.toThrow(/nothing was changed/);
+  });
+
+  it('passes other close failures through', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({ ok: false, status: 401 });
+    await expect(erasureApi.closeAccount()).rejects.toThrow('Erasure request failed (401)');
+  });
+
   it('throws ErasureApiError on a non-2xx response', async () => {
     (global.fetch as jest.Mock).mockResolvedValue({ ok: false, status: 500 });
     await expect(erasureApi.eraseCurrentUser()).rejects.toBeInstanceOf(ErasureApiError);

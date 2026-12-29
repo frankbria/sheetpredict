@@ -184,7 +184,7 @@ The API's interactive docs are at <http://localhost:8000/docs>.
 > Google or GitHub sign-in.
 
 **Optional services.** You don't need any of these to try it:
-- **OpenAI** (`OPENAI_API_KEY`, model `OPENAI_MODEL`, default `gpt-4o-mini`) powers the AI summaries,
+- **OpenAI** (`OPENAI_API_KEY`, model `OPENAI_MODEL`, default `gpt-6-luna`, retried on `OPENAI_FALLBACK_MODEL`, default `gpt-6.1-terra`, if the model is gone) powers the AI summaries,
   explanations and the chat assistant, billed to your key. Without a key, the rule-based fallbacks answer and
   the chat assistant is unavailable. `.env.example` sets a placeholder key, which the backend still sends to
   OpenAI, where it's rejected; blank it out to make no OpenAI calls at all. A global cap of

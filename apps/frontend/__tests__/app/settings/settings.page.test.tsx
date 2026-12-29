@@ -6,7 +6,7 @@ import type { EraseResponse } from '@/lib/types/erasure';
 const ROUTER = (global as unknown as { __NEXT_ROUTER_MOCKS__: { push: jest.Mock } }).__NEXT_ROUTER_MOCKS__;
 
 jest.mock('@/lib/services/erasure', () => ({
-  erasureApi: { eraseCurrentUser: jest.fn(), eraseDataset: jest.fn() },
+  erasureApi: { eraseCurrentUser: jest.fn(), eraseDataset: jest.fn(), closeAccount: jest.fn() },
 }));
 
 jest.mock('@/lib/services/notificationPreferences', () => ({
@@ -65,6 +65,16 @@ describe('SettingsPage account erasure wiring (#482)', () => {
     fireEvent.click(screen.getByText('Cancel'));
     expect(ROUTER.push).not.toHaveBeenCalled();
     expect(erasureApi.eraseCurrentUser).not.toHaveBeenCalled();
+  });
+});
+
+describe('SettingsPage danger zone wording (#1298)', () => {
+  it('no longer promises account deletion from the erase button, and offers closure separately', () => {
+    render(<SettingsPage />);
+
+    expect(screen.getByTestId('delete-account')).toHaveTextContent('Erase all my data, keep my account');
+    expect(screen.getByTestId('close-account')).toHaveTextContent('Close my account');
+    expect(screen.queryByText(/delete my account/i)).not.toBeInTheDocument();
   });
 });
 

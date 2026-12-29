@@ -40,18 +40,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-#: Events acted on. Everything else is acknowledged and ignored — see module note.
-HANDLED_EVENTS = frozenset(
-    {
-        "checkout.session.completed",
-        "checkout.session.async_payment_succeeded",
-        "checkout.session.async_payment_failed",
-        "customer.subscription.created",
-        "customer.subscription.updated",
-        "customer.subscription.deleted",
-        "invoice.payment_failed",
-    }
-)
 
 
 def tier_for_price(price_id: str | None) -> PlanTier:
@@ -490,6 +478,139 @@ async def _on_payment_failed(
     await _upsert(user_id, status_=SubscriptionStatus.PAST_DUE, event_at=event_at)
 
 
+# ── Refunds and disputes (#1296) ───────────────────────────────────────────
+# A charge or a dispute carries no tenant id of ours: the tenant is found by the
+# Stripe customer on the charge.
+
+#: Dispute states that suspend the paid tier until the dispute closes.
+_DISPUTE_OPEN = frozenset(
+    {"warning_needs_response", "warning_under_review", "needs_response", "under_review"}
+)
+
+
+async def _tenant_for_customer(customer_id: Any) -> Subscription | None:
+    if not isinstance(customer_id, str) or not customer_id:
+        return None
+    return await Subscription.find_one(Subscription.stripe_customer_id == customer_id)
+
+
+async def _refresh_api_keys(user_id: str) -> None:
+    """Re-clamp the tenant's API keys after a change `_apply` did not make (#455)."""
+    sub = await Subscription.find_one(Subscription.user_id == user_id)
+    if sub is not None:
+        await reconcile_user_api_keys(user_id, sub.effective_tier)
+
+
+async def _end_paid_service(sub: Subscription, event_at: datetime | None) -> None:
+    """Cancel now, here and in Stripe, so the customer is not billed again.
+
+    The local write comes first and both steps are idempotent, so a 503 (Stripe
+    unreachable) makes Stripe resend the event and the retry finishes the job.
+    The cancellation's own `customer.subscription.deleted` then arrives as usual.
+    """
+    await _upsert(sub.user_id, status_=SubscriptionStatus.CANCELED, event_at=event_at)
+    if not sub.stripe_subscription_id:
+        return
+    try:
+        await stripe_client.cancel_subscription(sub.stripe_subscription_id)
+    except stripe_client.BillingNotConfigured:
+        logger.error("cannot cancel a refunded or lost subscription: Stripe is not configured")
+    except stripe_client.BillingProviderError:
+        logger.exception("could not cancel a subscription in Stripe")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="subscription cancel failed; Stripe will retry",
+        ) from None
+
+
+async def _on_charge_refunded(obj: dict[str, Any], event_at: datetime | None) -> bool:
+    """A full refund ends the plan at once; a partial one (a goodwill credit) does not.
+
+    The Terms' refund is a full refund of the first charge, and the plan it paid
+    for ends with it: without this a dashboard refund left Pro on and the next
+    renewal billed the customer again. `refunded` is Stripe's own "fully refunded"
+    flag and never goes back to false.
+    """
+    if obj.get("refunded") is not True:
+        return False
+    sub = await _tenant_for_customer(obj.get("customer"))
+    if sub is None:
+        logger.info("refunded charge belongs to no known tenant; ignoring")
+        return False
+    await _end_paid_service(sub, event_at)
+    return True
+
+
+async def _dispute_now(dispute_id: str) -> dict[str, Any] | None:
+    try:
+        return await stripe_client.retrieve_dispute(dispute_id)
+    except stripe_client.BillingNotConfigured:
+        logger.warning("cannot read a dispute: Stripe is not configured")
+        return None
+    except stripe_client.BillingProviderError:
+        logger.exception("could not read a dispute from Stripe")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="dispute lookup failed; Stripe will retry",
+        ) from None
+
+
+async def _hold_for_dispute(user_id: str, dispute_id: str) -> None:
+    result = await Subscription.get_motor_collection().update_one(
+        {"user_id": user_id}, {"$addToSet": {"open_disputes": dispute_id}}
+    )
+    if result.modified_count:
+        # ERROR reaches Sentry: a chargeback needs evidence from a person, on a
+        # deadline Stripe sets. Ids only, never an address.
+        logger.error(
+            "Stripe dispute %s opened for tenant %s: paid tier suspended; "
+            "respond in the Stripe dashboard (docs/ops/REFUNDS_AND_DISPUTES.md)",
+            dispute_id,
+            user_id,
+        )
+
+
+async def _release_dispute(user_id: str, dispute_id: str) -> None:
+    await Subscription.get_motor_collection().update_one(
+        {"user_id": user_id}, {"$pull": {"open_disputes": dispute_id}}
+    )
+
+
+async def _on_dispute(obj: dict[str, Any], event_at: datetime | None) -> bool:
+    """`charge.dispute.created` and `.closed`: act on the dispute's current state.
+
+    Open suspends the paid tier; won (or an inquiry closed, or prevented) restores
+    it; lost ends the plan like a refund, since the money went back. Reading the
+    current state from Stripe makes the two events order-proof: a `created`
+    delivered after its `closed` finds the dispute closed and suspends nothing.
+    """
+    dispute_id = obj.get("id")
+    if not isinstance(dispute_id, str) or not dispute_id:
+        return False
+    dispute = await _dispute_now(dispute_id)
+    charge = (dispute or {}).get("charge")
+    sub = await _tenant_for_customer(charge.get("customer") if isinstance(charge, dict) else None)
+    if dispute is None or sub is None:
+        return False
+    state = dispute.get("status")
+    if state in _DISPUTE_OPEN:
+        await _hold_for_dispute(sub.user_id, dispute_id)
+    else:
+        await _release_dispute(sub.user_id, dispute_id)
+        if state == "lost":
+            await _end_paid_service(sub, event_at)
+    await _refresh_api_keys(sub.user_id)
+    return True
+
+
+#: Events keyed by the charge's customer rather than a tenant id on the object.
+_CHARGE_HANDLERS = {
+    "charge.refunded": _on_charge_refunded,
+    "charge.dispute.created": _on_dispute,
+    "charge.dispute.closed": _on_dispute,
+}
+
+
 #: One handler per event acted on. Everything else is acknowledged and ignored.
 _HANDLERS = {
     "checkout.session.completed": _on_checkout_completed,
@@ -501,11 +622,17 @@ _HANDLERS = {
     "invoice.payment_failed": _on_payment_failed,
 }
 
+#: Events acted on. Everything else is acknowledged and ignored — see module note.
+HANDLED_EVENTS = frozenset(_HANDLERS) | frozenset(_CHARGE_HANDLERS)
+
 
 async def _handle(
     event_type: str, obj: dict[str, Any], event_at: datetime | None = None
 ) -> bool:
     """Apply one event. Returns whether it was acted on."""
+    charge_handler = _CHARGE_HANDLERS.get(event_type)
+    if charge_handler is not None:
+        return await charge_handler(obj, event_at)
     handler = _HANDLERS.get(event_type)
     if handler is None:
         return False

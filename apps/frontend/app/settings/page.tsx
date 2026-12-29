@@ -2,15 +2,16 @@
 
 /**
  * Settings landing page (#482). The sidebar links here; before this it 404'd
- * (#528). Hosts links to the settings sub-pages and the account-level
- * right-to-erasure action — a real, actionable "delete my account and data"
- * (GDPR), which the backend has implemented since #259 but nothing called.
+ * (#528). Hosts links to the settings sub-pages and the two account-level
+ * actions: erase all data and keep the account (#259), and close the account
+ * (#1298, `CloseAccountSection`).
  */
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { CloseAccountSection } from '@/components/settings/CloseAccountSection';
 import { ErasureConfirmDialog } from '@/components/settings/ErasureConfirmDialog';
 import { NotificationPreferences } from '@/components/settings/NotificationPreferences';
 import { erasureApi } from '@/lib/services/erasure';
@@ -49,20 +50,26 @@ export default function SettingsPage() {
         <CardHeader>
           <CardTitle className="text-destructive">Danger zone</CardTitle>
           <CardDescription>
-            Permanently delete all of your data. This cannot be undone.
+            Permanently delete your data, or close the account. Neither can be undone.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <Button
-            variant="destructive"
-            onClick={() => {
-              setErased(false);
-              setOpen(true);
-            }}
-            data-testid="delete-account"
-          >
-            Delete my account data
-          </Button>
+        <CardContent className="space-y-6">
+          <div className="space-y-2">
+            <p className="text-sm text-muted-foreground">
+              Delete everything you have made and keep the account and its plan.
+            </p>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setErased(false);
+                setOpen(true);
+              }}
+              data-testid="delete-account"
+            >
+              Erase all my data, keep my account
+            </Button>
+          </div>
+          <CloseAccountSection />
         </CardContent>
       </Card>
 
@@ -77,7 +84,7 @@ export default function SettingsPage() {
             router.push('/dashboard');
           }
         }}
-        title="Delete my account and data"
+        title="Erase all my data, keep my account"
         confirmWord="DELETE"
         confirmLabel="Delete everything"
         onConfirm={erasureApi.eraseCurrentUser}
@@ -93,7 +100,7 @@ export default function SettingsPage() {
               <strong>Retained:</strong> your billing records (subscription and usage) are kept —
               your account stays active and is billed as normal, and the authoritative record lives
               with our payment processor. Your notification setting above is kept too. This deletes
-              your data, not the account itself.
+              your data, not the account itself: to close the account, use Close my account.
             </p>
           </div>
         }

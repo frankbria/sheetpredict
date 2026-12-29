@@ -9,7 +9,7 @@ from openai.types.chat import ChatCompletion
 
 from app.models.user_data import AISummary, UserData
 from app.utils.circuit_breaker import with_circuit_breaker
-from app.utils.openai_client import build_openai_client, openai_model
+from app.utils.openai_client import build_openai_client, create_completion, openai_model
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -222,19 +222,20 @@ async def _summarize_with_openai(
         # Call the OpenAI API off the event loop: the client is synchronous and
         # this runs in an async BackgroundTask after every upload, so calling it
         # inline would block the worker for the whole round-trip (#501).
-        def create_completion() -> ChatCompletion:
-            return openai_client.chat.completions.create(
+        def complete() -> ChatCompletion:
+            return create_completion(
+                openai_client.chat.completions.create,
                 model=OPENAI_MODEL,
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
                 temperature=0.7,
-                max_tokens=2000,
+                max_output_tokens=2000,
                 response_format={"type": "json_object"},
             )
 
-        response = await asyncio.to_thread(create_completion)
+        response = await asyncio.to_thread(complete)
 
         # Extract the response content
         content = response.choices[0].message.content

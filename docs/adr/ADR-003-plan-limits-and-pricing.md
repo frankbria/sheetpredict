@@ -139,3 +139,26 @@ Stripe objects are created in the dashboard, not by code:
   but not free; the worst-case table above is the bill.
 - #728 (three feature-suggestion routes charge an `ai_calls` unit for a cache read)
   matters more now that FREE has 30 calls; it is the next thing to fix on this surface.
+
+## Amendment, 2026-12-28: the default model moves to gpt-6-luna (#1295)
+
+OpenAI shuts down `gpt-4o-mini` (and `gpt-4o`, `gpt-4.1`, `gpt-4.1-mini`) on
+2027-01-14. The default named in "The reasoning" above is now `gpt-6-luna`, OpenAI's
+listed replacement, at $0.10 / $0.50 per million input / output tokens (gpt-4o-mini
+was $0.15 / $0.60). When OpenAI answers that the configured model does not exist,
+the call is sent once more to `gpt-6.1-terra` ($1 / $5), so a future shutdown
+degrades to a dearer model rather than to the rule-based fallbacks
+(`app/utils/openai_client.py::create_completion`; `OPENAI_FALLBACK_MODEL` overrides it).
+
+Per `ai_calls` unit at the worst case in the table (~2k in / 1k out): about $0.0007
+on gpt-6-luna and $0.007 on the fallback, against the $0.12 gpt-4 figure the limits are
+sized at. The limits, the ≈ $5 free account-month worst case and the $60/day stated
+ceiling budget all still hold, with a wider margin than before; 500 calls a day is
+≈ $0.35 on the default and ≈ $3.50 if every call ran on the fallback.
+
+The gpt-6 models are reasoning models: they take `max_completion_tokens`, not
+`max_tokens`, and `temperature` only with `reasoning_effort="none"`, which every call
+now sends. The output budgets in the table (300–2 500) are unchanged. The staging
+health probe (`openai_models`) fails when the configured model or its fallback is
+missing or due to shut down within 90 days, so the next retirement opens the
+staging alert with three months to spare.

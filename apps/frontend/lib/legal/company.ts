@@ -47,9 +47,9 @@ export const COMPANY = {
    * honest ceiling rather than a round number.
    */
   backupHorizonDays: 35,
-  /** Last changed for the operator's name and contact addresses (#1297). */
+  /** Last changed for the operator's name and contact addresses (#1297) and account closure (#1298). */
   effectiveDate: 'December 29, 2026',
-  /** Last changed for the operator's name and contact addresses (#1297); before that, the campaign tags of public-page visit counts (#1211). */
+  /** Last changed, with the Terms, for the operator's name and addresses (#1297) and account closure (#1298); before that, the campaign tags of public-page visit counts (#1211). */
   privacyEffectiveDate: 'December 29, 2026',
 } as const
 

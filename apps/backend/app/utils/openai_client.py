@@ -22,16 +22,31 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
+from typing import Any
 
-from openai import AsyncOpenAI, OpenAI
+from openai import AsyncOpenAI, NotFoundError, OpenAI
 
 logger = logging.getLogger(__name__)
 
 #: The model every call site uses unless `OPENAI_MODEL` says otherwise (#474).
 #: One constant because the model is the dominant per-unit cost behind the plan
 #: limits in ADR-003: the limits are sized to hold even at gpt-4 prices, and this
-#: default is what gives them their margin.
-DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+#: default is what gives them their margin. gpt-4o-mini, the default until #1295,
+#: shuts down on 2027-01-14; this is OpenAI's listed replacement.
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
+
+#: The model a call is sent to once more when OpenAI answers that the configured
+#: model does not exist (a retired model answers 404 `model_not_found`), so a
+#: shutdown degrades to a dearer model instead of to the rule-based fallbacks, and
+#: the chat assistant, which has none, keeps answering (#1295). It accepts the same
+#: parameters as the default. `OPENAI_FALLBACK_MODEL` overrides it.
+DEFAULT_OPENAI_FALLBACK_MODEL = "gpt-6.1-terra"
+
+#: Every model this code may name by default. `test_openai_client_registry.py`
+#: holds both defaults inside it, and the staging health probe reports a model
+#: that OpenAI has scheduled for shutdown (#1295).
+SUPPORTED_DEFAULT_MODELS = frozenset({DEFAULT_OPENAI_MODEL, DEFAULT_OPENAI_FALLBACK_MODEL})
 
 
 def openai_model(env_name: str = "OPENAI_MODEL") -> str:
@@ -50,6 +65,85 @@ def openai_model(env_name: str = "OPENAI_MODEL") -> str:
         if value:
             return value
     return DEFAULT_OPENAI_MODEL
+
+
+def openai_fallback_model() -> str:
+    """The model to retry on when the configured one is gone; blank counts as unset."""
+    return (os.getenv("OPENAI_FALLBACK_MODEL") or "").strip() or DEFAULT_OPENAI_FALLBACK_MODEL
+
+
+#: Model families verified (against the live API, 2026-12-28) to take
+#: ``reasoning_effort="none"`` with a ``temperature``. Any other model, such as an
+#: override in a local ``.env``, is sent no reasoning parameter: older gpt-5 and
+#: o-series models refuse ``"none"``, and pre-reasoning models refuse the parameter
+#: itself. An override must still accept ``temperature`` and
+#: ``max_completion_tokens`` (``.env.example``).
+_REASONING_NONE_PREFIXES = ("gpt-6",)
+
+#: Models OpenAI has answered ``model_not_found`` for in this process. A retired
+#: model does not come back, so later calls go straight to the fallback: each call
+#: then makes one request, and the timeout budget per breaker attempt (below)
+#: holds again after the first.
+_GONE_MODELS: set[str] = set()
+
+
+def _completion_params(model: str, temperature: float, max_output_tokens: int) -> dict[str, Any]:
+    """The sampling parameters ``model`` accepts (#1295).
+
+    The gpt-6 models refuse ``max_tokens`` (``max_completion_tokens``, which every
+    current chat model accepts) and take ``temperature`` only with
+    ``reasoning_effort="none"``, which also keeps latency and the token budget what
+    the call sites were sized for.
+    """
+    params: dict[str, Any] = {"temperature": temperature, "max_completion_tokens": max_output_tokens}
+    if model.startswith(_REASONING_NONE_PREFIXES):
+        params["reasoning_effort"] = "none"
+    return params
+
+
+def _model_is_gone(error: NotFoundError) -> bool:
+    """A 404 that says the model does not exist, not some other missing resource."""
+    return getattr(error, "code", None) == "model_not_found"
+
+
+def create_completion(
+    create: Callable[..., Any],
+    *,
+    model: str,
+    temperature: float,
+    max_output_tokens: int,
+    **kwargs: Any,
+) -> Any:
+    """Call ``create`` (a client's bound ``chat.completions.create``) with the
+    parameters ``model`` takes, retrying once on the fallback model if OpenAI answers
+    that ``model`` does not exist (404 ``model_not_found``).
+
+    The caller keeps the bound ``create`` in its own breaker-guarded function, so
+    the AI ceiling still sees every call (``test_ai_ceiling.py``). After a shutdown
+    only the first call in a process pays the extra 404 round-trip; the staging
+    probe's ``openai_models`` check alerts on that state. Synchronous: run it with
+    ``asyncio.to_thread``.
+    """
+    fallback = openai_fallback_model()
+    if model in _GONE_MODELS and fallback != model:
+        model = fallback
+    try:
+        return create(model=model, **_completion_params(model, temperature, max_output_tokens), **kwargs)
+    except NotFoundError as error:
+        if fallback == model or not _model_is_gone(error):
+            raise
+        _GONE_MODELS.add(model)
+        logger.warning("OpenAI model %s was not found; using %s from now on", model, fallback)
+        return create(
+            model=fallback, **_completion_params(fallback, temperature, max_output_tokens), **kwargs
+        )
+
+
+def answered_by(response: Any, requested: str) -> str:
+    """The model that actually produced ``response`` (the fallback, after a retry),
+    else the one requested."""
+    model = getattr(response, "model", None)
+    return model if isinstance(model, str) and model else requested
 
 
 # The whole point of the timeout is that one logical call can never outlast the

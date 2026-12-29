@@ -17,7 +17,12 @@ from app.models.user_data import AISummary
 from app.utils.circuit_breaker import CircuitBreakerOpen, with_circuit_breaker
 from app.utils.datetime import utcnow
 from app.utils.field_shadows import expect_field_shadow
-from app.utils.openai_client import build_openai_client, openai_model
+from app.utils.openai_client import (
+    answered_by,
+    build_openai_client,
+    create_completion,
+    openai_model,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -221,6 +226,7 @@ class DatasetSummarizationService:
             # Off the event loop: the OpenAI client is synchronous and this is an
             # async method, so an inline call would block the worker (#501).
             response = await asyncio.to_thread(
+                create_completion,
                 self.client.chat.completions.create,
                 model=self.model,
                 messages=[
@@ -228,7 +234,7 @@ class DatasetSummarizationService:
                     {"role": "user", "content": user_prompt}
                 ],
                 temperature=0.7,
-                max_tokens=request.max_tokens,
+                max_output_tokens=request.max_tokens,
                 response_format={"type": "json_object"}
             )
             
@@ -243,7 +249,7 @@ class DatasetSummarizationService:
                 rawMarkdown=summary_data.get("detailed_analysis", ""),
                 confidence_score=self._calculate_confidence(context),
                 analysis_depth="comprehensive",
-                model_used=self.model
+                model_used=answered_by(response, self.model),
             )
             
         except Exception as e:
