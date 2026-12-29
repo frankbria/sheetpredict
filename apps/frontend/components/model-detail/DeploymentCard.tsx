@@ -41,7 +41,8 @@ export function DeploymentCard({ modelId, isDeployed }: Props) {
     true: (
       <>
         <p className="text-sm">
-          Deployed: this model answers requests to its prediction endpoint.
+          Deployed. Its prediction endpoint answers while it is within your plan&apos;s live
+          models, counted in the order they were deployed.
         </p>
         <Button variant="outline" size="sm" onClick={onUndeploy} disabled={busy}>
           Undeploy model
