@@ -17,16 +17,19 @@ import time
 from collections.abc import Awaitable, Callable
 from enum import Enum
 from functools import wraps
-from typing import Any, ParamSpec, TypeVar
+from typing import Any, ParamSpec, TypeVar, cast
 
 from tenacity import (
     after_log,
     before_sleep_log,
     retry,
     retry_if_exception_type,
+    retry_if_not_exception_type,
     stop_after_attempt,
     wait_exponential,
 )
+
+from app.utils import openai_quota
 
 logger = logging.getLogger(__name__)
 
@@ -294,6 +297,20 @@ class AICeilingReached(CircuitBreakerOpen):
         super().__init__(service_name, retry_after=0.0)
 
 
+class AIQuotaExhausted(CircuitBreakerOpen):
+    """OpenAI refused the call: the account's spending cap is spent (429
+    ``insufficient_quota``). Never retried, since only raising the cap ends it; a
+    ``CircuitBreakerOpen`` so every call site's fallback path handles it unchanged."""
+
+    def __init__(self, service_name: str):
+        super().__init__(service_name, retry_after=0.0)
+        self.args = ("OpenAI spending cap reached (insufficient_quota)",)
+
+
+def _noop() -> None:
+    return None
+
+
 #: Breakers guarding a paid model call. Each logical call through one of these
 #: spends a unit of the global daily AI ceiling (app/billing/ai_ceiling.py).
 MODEL_SERVICE_PREFIX = "openai"
@@ -332,11 +349,33 @@ def with_circuit_breaker(
 
     def decorator(func: Callable[P, Awaitable[T]]) -> Callable[P, Awaitable[T]]:
         breaker = get_circuit_breaker(service_name, failure_threshold, recovery_timeout)
+        # Only a model breaker's success says OpenAI is answering again.
+        answered = (
+            openai_quota.answered if service_name.startswith(MODEL_SERVICE_PREFIX) else _noop
+        )
+
+        def failed(e: Exception) -> Any:
+            """Called inside the ``except``: the fallback value, or raise.
+
+            A spent spending cap is not a failure of the service to count toward
+            opening the circuit, nor one to retry: it is one ERROR per outage
+            (``openai_quota``), without the provider's text, and raises like the
+            daily ceiling does, whatever ``fallback_value`` says."""
+            if openai_quota.is_quota_refusal(e):
+                openai_quota.report_refusal()
+                raise AIQuotaExhausted(service_name) from None
+            breaker.record_failure()
+            logger.error(f"Circuit breaker failure for {service_name}: {str(e)}")
+            if fallback_value is None:
+                raise
+            logger.warning(f"Returning fallback value for {service_name}")
+            return fallback_value
 
         @retry(
             stop=stop_after_attempt(max_attempts),
             wait=wait_exponential(multiplier=2, min=2, max=max_wait_seconds),
-            retry=retry_if_exception_type(exceptions),
+            retry=retry_if_exception_type(exceptions)
+            & retry_if_not_exception_type(AIQuotaExhausted),
             before_sleep=before_sleep_log(logger, logging.WARNING),
             after=after_log(logger, logging.INFO),
         )
@@ -352,17 +391,10 @@ def with_circuit_breaker(
             try:
                 result = await func(*args, **kwargs)
                 breaker.record_success()
+                answered()
                 return result
             except exceptions as e:
-                breaker.record_failure()
-                logger.error(f"Circuit breaker failure for {service_name}: {str(e)}")
-
-                # If fallback value is provided, return it instead of raising
-                if fallback_value is not None:
-                    logger.warning(f"Returning fallback value for {service_name}")
-                    return fallback_value
-
-                raise
+                return cast(T, failed(e))
 
         if not service_name.startswith(MODEL_SERVICE_PREFIX):
             return async_wrapper

@@ -8,8 +8,10 @@ from openai import OpenAI, OpenAIError
 from openai.types.chat import ChatCompletion
 
 from app.models.user_data import AISummary, UserData
-from app.utils.circuit_breaker import with_circuit_breaker
+from app.utils import openai_quota
+from app.utils.circuit_breaker import AIQuotaExhausted, with_circuit_breaker
 from app.utils.openai_client import build_openai_client, create_completion, openai_model
+from app.utils.openai_quota import is_quota_refusal
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -33,8 +35,9 @@ def initialize_openai_client():
 
 def missing_summary_level(failure_level: int) -> int:
     """The level for "no summary was produced": routine (INFO) when no key is
-    configured, which is a supported mode (#1256), else ``failure_level``."""
-    return failure_level if client else logging.INFO
+    configured, which is a supported mode (#1256), or while OpenAI refuses for the
+    spending cap (alerted once by the breaker), else ``failure_level``."""
+    return failure_level if client and not openai_quota.refused() else logging.INFO
 
 
 OPENAI_MODEL = openai_model()
@@ -171,7 +174,10 @@ async def call_openai_api(dataset_summary: dict[str, Any]) -> AISummary | None:
     """
     if not client:
         return None
-    return await _summarize_with_openai(client, dataset_summary)
+    try:
+        return await _summarize_with_openai(client, dataset_summary)
+    except AIQuotaExhausted:
+        return None  # already alerted, once per outage
 
 
 @with_circuit_breaker(
@@ -257,5 +263,7 @@ async def _summarize_with_openai(
             return None
 
     except Exception as e:
+        if is_quota_refusal(e):
+            raise  # the breaker's to report, once per outage
         logger.error(f"Error calling OpenAI API: {str(e)}")
         return None

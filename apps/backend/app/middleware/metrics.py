@@ -97,6 +97,15 @@ security_control_failures = Counter(
     registry=metrics_registry,
 )
 
+# OpenAI refusing a call because the account's spending cap is spent: every refusal,
+# where the log carries one ERROR per outage. `reason` is a bounded enum.
+ai_provider_refusals = Counter(
+    name="ai_provider_refusals_total",
+    documentation="Model calls OpenAI refused because the account's quota is spent",
+    labelnames=["reason"],
+    registry=metrics_registry,
+)
+
 # Label for requests that matched no route (404s, scans). Using the raw path here
 # would let an attacker mint unbounded time series, so collapse them to one.
 UNMATCHED_ENDPOINT = "__unmatched__"
