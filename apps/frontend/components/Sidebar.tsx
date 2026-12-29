@@ -7,7 +7,7 @@ import type { Session } from 'next-auth'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { HugeiconsIcon } from '@/components/ui/icon'
-import { Activity01Icon, AiBrain01Icon, Cancel01Icon, ChartColumnIcon, CheckListIcon, DashboardSquare01Icon, Key01Icon, Logout01Icon, Menu01Icon, SearchList01Icon, Settings02Icon, Shield01Icon, Table01Icon, Upload04Icon, UserIcon } from '@hugeicons/core-free-icons'
+import { Activity01Icon, AiBrain01Icon, Cancel01Icon, ChartColumnIcon, CheckListIcon, DashboardSquare01Icon, HelpCircleIcon, Key01Icon, Logout01Icon, Menu01Icon, SearchList01Icon, Settings02Icon, Shield01Icon, Table01Icon, Upload04Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
 import { Logo } from '@/components/brand/Logo'
 import {
@@ -34,6 +34,7 @@ const MENU_ITEMS = [
   { name: 'Training Jobs', icon: <HugeiconsIcon icon={CheckListIcon} size={20} />, href: '/training' },
   { name: 'Create Predictions', icon: <HugeiconsIcon icon={ChartColumnIcon} size={20} />, href: '/predict' },
   { name: 'Monitor', icon: <HugeiconsIcon icon={Activity01Icon} size={20} />, href: '/monitor' },
+  { name: 'Help', icon: <HugeiconsIcon icon={HelpCircleIcon} size={20} />, href: '/help' },
 ]
 
 type MenuItem = (typeof MENU_ITEMS)[number]

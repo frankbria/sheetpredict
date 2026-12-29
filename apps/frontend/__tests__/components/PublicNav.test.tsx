@@ -39,7 +39,17 @@ describe('SiteFooter links (#772 AC5)', () => {
     expect(hrefs).toEqual([
       'https://github.com/frankbria/sheetpredict',
       ...PUBLIC_LINKS.map((link) => link.href),
+      `mailto:${COMPANY.supportEmail}`,
     ])
+  })
+
+  // #1302: a stranger can reach support from any page.
+  it('shows the support address from COMPANY', () => {
+    render(<SiteFooter />)
+    expect(within(screen.getByRole('contentinfo')).getByRole('link', { name: COMPANY.supportEmail })).toHaveAttribute(
+      'href',
+      `mailto:${COMPANY.supportEmail}`,
+    )
   })
 
   it('names the two new pages', () => {

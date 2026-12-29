@@ -3,7 +3,8 @@
  *
  * The public nav, the site footer and the sitemap all read this, so a link added
  * here appears on every public page. `nav` marks the marketing pages the header
- * shows; the legal pages are footer-only. `middleware.ts` keeps its own exact-path
+ * shows; help and the legal pages are footer-only (a nav page is also a counted page,
+ * which the Privacy Policy names). `middleware.ts` keeps its own exact-path
  * list (deny by default) and `__tests__/middleware.test.ts` holds the two equal.
  */
 export interface PublicLink {
@@ -16,6 +17,7 @@ export const PUBLIC_LINKS: readonly PublicLink[] = [
   { href: '/how-it-works', label: 'How it works', nav: true },
   { href: '/pricing', label: 'Pricing', nav: true },
   { href: '/security', label: 'Security', nav: true },
+  { href: '/help', label: 'Help', nav: false },
   { href: '/legal/terms', label: 'Terms', nav: false },
   { href: '/legal/privacy', label: 'Privacy', nav: false },
 ]
