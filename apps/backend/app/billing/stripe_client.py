@@ -317,23 +317,44 @@ async def cancel_subscription(subscription_id: str) -> None:
         _reraise_provider_error(refusal)
 
 
+class UnsupportedSwitch(BillingProviderError):
+    """The subscription is not one monthly item, so a no-proration price swap
+    would not keep its billing date (Stripe re-anchors and bills at once when the
+    interval changes)."""
+
+
+def _single_monthly_item(subscription: dict[str, Any]) -> str:
+    """The id of the subscription's only item, if it is billed monthly."""
+    items = subscription.get("items", {}).get("data", [])
+    interval = (items[0].get("price") or {}).get("recurring", {}).get("interval") if items else None
+    if len(items) != 1 or interval != "month":
+        raise UnsupportedSwitch("not a single monthly item")
+    return items[0]["id"]
+
+
 async def switch_subscription_price(subscription_id: str, price_id: str) -> None:
-    """Move a subscription to another price from its next bill, with no proration.
+    """Move a monthly subscription to another monthly price from its next bill.
 
     Used by the Academic re-check to move an unconfirmed Academic subscription to
-    Pro monthly: nothing is charged now, and the next invoice is at the new price.
-    Idempotent: setting the price it already has changes nothing.
+    Pro monthly with no proration: nothing is charged now, and the next invoice,
+    on the same date, is at the new price. Anything but one monthly item raises
+    `UnsupportedSwitch` before Stripe is asked to change it. Idempotent: setting
+    the price it already has changes nothing, and the change carries an
+    idempotency key.
     """
     stripe = _client()
     try:
         current = await _to_thread(stripe.Subscription.retrieve, subscription_id)
-        item_id = current.to_dict()["items"]["data"][0]["id"]
+        item_id = _single_monthly_item(current.to_dict())
         await _to_thread(
             stripe.Subscription.modify,
             subscription_id,
             items=[{"id": item_id, "price": price_id}],
             proration_behavior="none",
+            idempotency_key=f"academic-switch:{subscription_id}:{price_id}",
         )
+    except UnsupportedSwitch:
+        raise
     except Exception as exc:  # noqa: BLE001 - narrowed by re-raise below
         _reraise_provider_error(exc)
 

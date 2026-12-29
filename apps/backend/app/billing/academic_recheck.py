@@ -243,7 +243,8 @@ def support_email(user_id: str, case: Case, due: datetime) -> tuple[str, str]:
 # ---------------------------------------------------------------- reading
 
 
-#: Academic, billed and not ending: a subscription set to cancel at period end
+#: Academic, billed and not ending (PAST_DUE included: a subscription in dunning
+#: still renews, and the move only changes the price of its next bill): a subscription set to cancel at period end
 #: brings no further bill, so it gets no notice and is never moved. If the
 #: customer takes the cancellation back, it is re-checked from then on, and a
 #: move still needs a notice 30 days before it.
@@ -325,7 +326,7 @@ async def _mail(
 
 async def _renew(row: dict[str, Any], account: dict[str, Any]) -> bool:
     """Restamp from the sign-in that confirmed the university account."""
-    await _mark(
+    return await _mark(
         row,
         {
             "$set": {
@@ -341,7 +342,6 @@ async def _renew(row: dict[str, Any], account: dict[str, Any]) -> bool:
             },
         },
     )
-    return True
 
 
 async def _notify(
@@ -360,8 +360,7 @@ async def _notify(
     kind = "reminder" if reminder else "notice"
     if not await _mail(account.get("email"), kind, row, message):
         return False
-    await _mark(row, {"$set": {f"academic_{kind}_sent_at": now}})
-    return True
+    return await _mark(row, {"$set": {f"academic_{kind}_sent_at": now}})
 
 
 async def _move(row: dict[str, Any], case: Case, now: datetime) -> bool:
@@ -382,51 +381,93 @@ async def _move(row: dict[str, Any], case: Case, now: datetime) -> bool:
     return await finish_move(row["_id"])
 
 
-async def finish_move(row_id: Any) -> bool:
-    """Make an owed move: switch to Pro if not yet switched, then email the customer.
-
-    The move belongs to the Stripe subscription it was recorded for. If the row now
-    holds another one (cancelled and bought again), or was cancelled or set to end,
-    or moved to a
-    plan other than Academic or Pro, the old subscription will bring no Pro bill:
-    the marker is dropped and nothing is switched. The marker goes otherwise only
-    when the email went out.
-    """
-    collection = Subscription.get_motor_collection()
-    row = await collection.find_one({"_id": row_id, MOVE_OWED: {"$exists": True}})
-    if row is None:
-        return True
-    subscription_id = row.get(MOVE_SUBSCRIPTION)
-    if (
-        not subscription_id
-        or row.get("stripe_subscription_id") != subscription_id
+def _move_is_stale(row: dict[str, Any]) -> bool:
+    """The owed move no longer applies: the row holds another subscription
+    (cancelled and bought again), was cancelled or set to end, or is on a plan
+    other than Academic or Pro. None of these brings the Pro bill the move was for."""
+    return (
+        not row.get(MOVE_SUBSCRIPTION)
+        or row.get("stripe_subscription_id") != row.get(MOVE_SUBSCRIPTION)
         or row.get("status") == SubscriptionStatus.CANCELED.value
         or row.get("cancel_at_period_end") is True
         or row.get("plan_tier") not in (PlanTier.ACADEMIC.value, PlanTier.PRO.value)
+    )
+
+
+def _moved_without_us(row: dict[str, Any]) -> bool:
+    """On Pro, but not by this move (the customer chose it): nothing to tell them."""
+    return row.get("plan_tier") == PlanTier.PRO.value and row.get(MOVE_SWITCHED) is None
+
+
+async def _drop_move(row: dict[str, Any]) -> None:
+    """Forget an owed move. One Stripe never made also clears that subscription's
+    re-check progress, so if it comes back in scope it starts with a fresh notice."""
+    unset = dict(_MOVE_FIELDS)
+    if row.get(MOVE_SWITCHED) is None and row.get("stripe_subscription_id") == row.get(
+        MOVE_SUBSCRIPTION
     ):
-        await collection.update_one({"_id": row_id}, {"$unset": _MOVE_FIELDS})
-        return True
-    if (
-        row.get(MOVE_SWITCHED) is None
-        and row.get("plan_tier") == PlanTier.ACADEMIC.value
-    ):
-        price = stripe_client.price_for(PlanTier.PRO, "month")
-        if not price:
-            return False
-        await stripe_client.switch_subscription_price(subscription_id, price)
-        await collection.update_one(
-            {"_id": row_id, MOVE_SUBSCRIPTION: subscription_id},
-            {"$set": {MOVE_SWITCHED: datetime.now(UTC)}},
+        unset |= dict.fromkeys(
+            (
+                "academic_notice_sent_at",
+                "academic_reminder_sent_at",
+                "academic_handled_at",
+            ),
+            "",
         )
+    await Subscription.get_motor_collection().update_one(
+        {"_id": row["_id"]}, {"$unset": unset}
+    )
+
+
+async def _switch(row: dict[str, Any]) -> bool:
+    """Ask Stripe for the move unless it is already made; record that it was."""
+    if row.get(MOVE_SWITCHED) is not None:
+        return True
+    price = stripe_client.price_for(PlanTier.PRO, "month")
+    if not price:
+        return False
+    subscription_id = row[MOVE_SUBSCRIPTION]
+    await stripe_client.switch_subscription_price(subscription_id, price)
+    await Subscription.get_motor_collection().update_one(
+        {"_id": row["_id"], MOVE_SUBSCRIPTION: subscription_id},
+        {"$set": {MOVE_SWITCHED: datetime.now(UTC)}},
+    )
+    return True
+
+
+async def _send_moved(row: dict[str, Any]) -> bool:
+    """The "Your plan is now Pro" email for a move Stripe made."""
     account = await _account(row["user_id"])
     due = _when(row.get(MOVE_DUE)) or _when(row.get(MOVE_OWED)) or datetime.now(UTC)
     message = moved_email(due, _when(row.get("current_period_end")))
-    key = f"academic-moved:{subscription_id}:{due.isoformat()}"
+    key = f"academic-moved:{row[MOVE_SUBSCRIPTION]}:{due.isoformat()}"
     to = account.get("email")
-    if not to or not await email_service.send(to, *message, idempotency_key=key):
-        logger.error("Academic re-check owes a moved-to-Pro email it could not send")
+    if to and await email_service.send(to, *message, idempotency_key=key):
+        return True
+    logger.error("Academic re-check owes a moved-to-Pro email it could not send")
+    return False
+
+
+async def finish_move(row_id: Any) -> bool:
+    """Make an owed move: switch to Pro if not yet switched, then email the customer.
+
+    A stale move (see `_move_is_stale`) or one the customer made themselves is
+    dropped without a switch or an email. Otherwise the marker goes only when the
+    email went out.
+    """
+    row = await Subscription.get_motor_collection().find_one(
+        {"_id": row_id, MOVE_OWED: {"$exists": True}}
+    )
+    if row is None:
+        return True
+    if _move_is_stale(row) or _moved_without_us(row):
+        await _drop_move(row)
+        return True
+    if not await _switch(row) or not await _send_moved(row):
         return False
-    await collection.update_one({"_id": row_id}, {"$unset": _MOVE_FIELDS})
+    await Subscription.get_motor_collection().update_one(
+        {"_id": row_id}, {"$unset": _MOVE_FIELDS}
+    )
     return True
 
 
@@ -434,8 +475,7 @@ async def _hand_to_support(row: dict[str, Any], case: Case, now: datetime) -> bo
     message = support_email(row["user_id"], case, due_date(case) or now)
     if not await _mail(SUPPORT_EMAIL, "support", row, message):
         return False
-    await _mark(row, {"$set": {"academic_handled_at": now}})
-    return True
+    return await _mark(row, {"$set": {"academic_handled_at": now}})
 
 
 async def act(

@@ -468,7 +468,51 @@ class TestRun:
         _, failed = await run(apply=True, now=DUE + timedelta(days=1))
 
         assert not failed and not switched and not sent
+        row = await _row(user)
+        assert academic_recheck.MOVE_OWED not in row
+        # Stripe never moved it: if the cancellation is taken back, a fresh notice.
+        assert "academic_handled_at" not in row and "academic_notice_sent_at" not in row
+
+    async def test_a_customer_who_chose_pro_is_not_told_we_moved_them(
+        self, academic, sent, switched, monkeypatch
+    ):
+        async def _down(*args):
+            raise stripe_client.BillingProviderError("down")
+
+        monkeypatch.setattr(stripe_client, "switch_subscription_price", _down)
+        user = await academic(academic_notice_sent_at=DUE - NOTICE)
+        await run(apply=True, now=DUE)
+        await Subscription.get_motor_collection().update_one(
+            {"user_id": user}, {"$set": {"plan_tier": PlanTier.PRO.value}}
+        )
+        monkeypatch.setattr(
+            stripe_client, "switch_subscription_price", switched_stub(switched)
+        )
+
+        _, failed = await run(apply=True, now=DUE + timedelta(days=1))
+
+        assert not failed and not switched and not sent
         assert academic_recheck.MOVE_OWED not in await _row(user)
+
+    async def test_a_row_that_changed_under_the_run_is_not_counted_done(
+        self, academic, sent, switched, monkeypatch
+    ):
+        user = await academic()
+
+        async def _changed_meanwhile(row, update):
+            await Subscription.get_motor_collection().update_one(
+                {"user_id": user},
+                {"$set": {"status": SubscriptionStatus.CANCELED.value}},
+            )
+            return await real_mark(row, update)
+
+        real_mark = academic_recheck._mark
+        monkeypatch.setattr(academic_recheck, "_mark", _changed_meanwhile)
+
+        _, failed = await run(apply=True, now=DUE - NOTICE)
+
+        assert failed["notice"] == 1
+        assert "academic_notice_sent_at" not in await _row(user)
 
     async def test_an_account_handed_to_support_renews_when_it_signs_in(
         self, academic, sent, switched
@@ -572,3 +616,64 @@ async def test_a_missing_database_setting_is_named(monkeypatch, capsys):
 
     assert await academic_recheck.main([]) == 2
     assert "missing settings: MONGODB_URI" in capsys.readouterr().out
+
+
+class _FakeSubscription:
+    def __init__(self, items):
+        self.items = items
+        self.modified: list[dict] = []
+
+    def retrieve(self, subscription_id):
+        items = self.items
+
+        class _Obj:
+            def to_dict(self):
+                return {"id": subscription_id, "items": {"data": items}}
+
+        return _Obj()
+
+    def modify(self, subscription_id, **kwargs):
+        self.modified.append({"id": subscription_id, **kwargs})
+
+
+def _item(interval):
+    return {
+        "id": "si_1",
+        "price": {"id": "price_academic", "recurring": {"interval": interval}},
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_switch_keeps_the_billing_date_and_carries_an_idempotency_key(
+    monkeypatch,
+):
+    fake = _FakeSubscription([_item("month")])
+    monkeypatch.setattr(
+        stripe_client, "_client", lambda: type("S", (), {"Subscription": fake})
+    )
+
+    await stripe_client.switch_subscription_price("sub_1", "price_pro_month")
+
+    assert fake.modified == [
+        {
+            "id": "sub_1",
+            "items": [{"id": "si_1", "price": "price_pro_month"}],
+            "proration_behavior": "none",
+            "idempotency_key": "academic-switch:sub_1:price_pro_month",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "items", [[_item("year")], [_item("month"), _item("month")], []]
+)
+async def test_the_switch_refuses_anything_but_one_monthly_item(monkeypatch, items):
+    fake = _FakeSubscription(items)
+    monkeypatch.setattr(
+        stripe_client, "_client", lambda: type("S", (), {"Subscription": fake})
+    )
+
+    with pytest.raises(stripe_client.UnsupportedSwitch):
+        await stripe_client.switch_subscription_price("sub_1", "price_pro_month")
+    assert fake.modified == []
