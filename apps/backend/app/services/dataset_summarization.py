@@ -17,7 +17,12 @@ from app.models.user_data import AISummary
 from app.utils.circuit_breaker import CircuitBreakerOpen, with_circuit_breaker
 from app.utils.datetime import utcnow
 from app.utils.field_shadows import expect_field_shadow
-from app.utils.openai_client import build_openai_client, create_completion, openai_model
+from app.utils.openai_client import (
+    answered_by,
+    build_openai_client,
+    create_completion,
+    openai_model,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -244,7 +249,7 @@ class DatasetSummarizationService:
                 rawMarkdown=summary_data.get("detailed_analysis", ""),
                 confidence_score=self._calculate_confidence(context),
                 analysis_depth="comprehensive",
-                model_used=self.model
+                model_used=answered_by(response, self.model),
             )
             
         except Exception as e:

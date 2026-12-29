@@ -32,6 +32,7 @@ import os
 import sys
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from bson import ObjectId
@@ -46,8 +47,9 @@ DEFAULT_URL = "http://localhost:8000"
 MONGO_TIMEOUT_MS = 10_000
 OPENAI_MODELS_URL = "https://api.openai.com/v1/models/"
 #: A model OpenAI will shut down within this many days fails the probe (#1295).
-#: OpenAI gives at least six months' notice for a generally available model, so
-#: the alert opens with three months left to move.
+#: OpenAI's stated policy (platform.openai.com/docs/deprecations, "Model deprecation
+#: notice periods") is at least six months' notice for a generally available model,
+#: so the alert should open with about three months left to move.
 MODEL_SHUTDOWN_WARNING_DAYS = 90
 
 
@@ -111,7 +113,8 @@ async def _openai_model_lifecycle(
     async with httpx.AsyncClient(transport=transport, timeout=10.0) as client:
         for model in models:
             response = await client.get(
-                OPENAI_MODELS_URL + model, headers={"Authorization": f"Bearer {api_key}"}
+                OPENAI_MODELS_URL + quote(model, safe=""),
+                headers={"Authorization": f"Bearer {api_key}"},
             )
             problems.extend(_model_problem(model, response, cutoff))
     if problems:
@@ -126,10 +129,30 @@ def _model_problem(model: str, response: httpx.Response, cutoff: date) -> list[s
         return [f"{model} not found"]
     if response.status_code != 200:
         return [f"{model}: http {response.status_code}"]
-    shutdown = response.json().get("shutdown_date")
-    if shutdown and datetime.fromisoformat(str(shutdown)).date() <= cutoff:
-        return [f"{model} shuts down {str(shutdown)[:10]}"]
-    return []
+    shutdown = _shutdown_date(response)
+    if shutdown is None:
+        return []
+    if isinstance(shutdown, str):
+        return [f"{model}: {shutdown}"]
+    return [f"{model} shuts down {shutdown.isoformat()}"] if shutdown <= cutoff else []
+
+
+def _shutdown_date(response: httpx.Response) -> date | str | None:
+    """The model's announced shutdown date; None when none is announced, or a short
+    reason when the answer cannot be read (which fails the check rather than the probe)."""
+    try:
+        body = response.json()
+    except ValueError:
+        return "unreadable answer"
+    raw = body.get("shutdown_date") if isinstance(body, dict) else None
+    if raw in (None, ""):
+        return None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return datetime.fromtimestamp(raw, UTC).date()
+    try:
+        return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).date()
+    except ValueError:
+        return "unreadable shutdown_date"
 
 
 def _is_healthy(status: str) -> bool:

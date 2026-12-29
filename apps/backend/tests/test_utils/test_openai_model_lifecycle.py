@@ -15,6 +15,7 @@ from app.utils.openai_client import (
     DEFAULT_OPENAI_FALLBACK_MODEL,
     DEFAULT_OPENAI_MODEL,
     SUPPORTED_DEFAULT_MODELS,
+    answered_by,
     create_completion,
     openai_fallback_model,
 )
@@ -58,13 +59,13 @@ def test_the_call_takes_the_reasoning_model_shape():
     create = _Create()
 
     create_completion(
-        create, model="m", messages=[], temperature=0.4, max_output_tokens=600,
+        create, model="gpt-6-luna", messages=[], temperature=0.4, max_output_tokens=600,
         response_format={"type": "json_object"},
     )
 
     (call,) = create.calls
     assert call == {
-        "model": "m",
+        "model": "gpt-6-luna",
         "messages": [],
         "temperature": 0.4,
         "max_completion_tokens": 600,
@@ -72,6 +73,47 @@ def test_the_call_takes_the_reasoning_model_shape():
         "response_format": {"type": "json_object"},
     }
     assert "max_tokens" not in call
+
+
+def test_a_non_reasoning_override_is_sent_no_reasoning_parameter():
+    """An older OPENAI_MODEL left in a local .env would refuse reasoning_effort (400)."""
+    create = _Create()
+
+    create_completion(create, model="gpt-4o-mini", messages=[], temperature=0.4, max_output_tokens=600)
+
+    (call,) = create.calls
+    assert "reasoning_effort" not in call
+    assert call["max_completion_tokens"] == 600
+    assert call["temperature"] == 0.4
+
+
+def test_the_fallback_gets_the_parameters_it_takes(monkeypatch):
+    monkeypatch.setenv("OPENAI_FALLBACK_MODEL", "gpt-6.1-terra")
+    create = _Create({"gpt-4.1": _api_error(NotFoundError, 404, "model_not_found")})
+
+    create_completion(create, model="gpt-4.1", messages=[], temperature=0.7, max_output_tokens=10)
+
+    first, retry = create.calls
+    assert "reasoning_effort" not in first
+    assert retry["model"] == "gpt-6.1-terra" and retry["reasoning_effort"] == "none"
+
+
+def test_a_404_that_is_not_a_missing_model_is_not_retried():
+    create = _Create({"m": _api_error(NotFoundError, 404, "not_found")})
+
+    with pytest.raises(NotFoundError):
+        create_completion(create, model="m", messages=[], temperature=0.7, max_output_tokens=10)
+
+    assert len(create.calls) == 1
+
+
+def test_answered_by_names_the_model_that_answered():
+    class _Response:
+        model = "gpt-6.1-terra"
+
+    assert answered_by(_Response(), "gpt-6-luna") == "gpt-6.1-terra"
+    assert answered_by(object(), "gpt-6-luna") == "gpt-6-luna"
+    assert answered_by({"answered_by": "x"}, "gpt-6-luna") == "gpt-6-luna"
 
 
 def test_a_missing_model_is_retried_once_on_the_fallback(monkeypatch, caplog):
@@ -82,7 +124,6 @@ def test_a_missing_model_is_retried_once_on_the_fallback(monkeypatch, caplog):
 
     assert result == {"answered_by": DEFAULT_OPENAI_FALLBACK_MODEL}
     assert [c["model"] for c in create.calls] == ["retired", DEFAULT_OPENAI_FALLBACK_MODEL]
-    assert create.calls[0] | {"model": None} == create.calls[1] | {"model": None}
     assert "retrying on" in caplog.text
 
 

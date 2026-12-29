@@ -366,6 +366,47 @@ async def test_one_model_named_twice_is_asked_once(monkeypatch):
     assert asked == ["model-a"]
 
 
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        (httpx.Response(200, text="<html>not json</html>"), "model-a: unreadable answer"),
+        (httpx.Response(200, json={"id": "model-a", "shutdown_date": "soon"}), "model-a: unreadable shutdown_date"),
+    ],
+)
+async def test_an_unreadable_answer_fails_the_check_not_the_probe(openai_models_env, answer, expected):
+    transport, _ = _models_api({"model-a": answer, "model-b": _model("model-b", None)})
+
+    status = (await health_probe._openai_model_lifecycle(transport))["status"]
+
+    assert status == f"unhealthy ({expected})"
+
+
+@pytest.mark.parametrize("shape", ["epoch", "zulu"])
+async def test_other_date_shapes_are_read(openai_models_env, shape):
+    soon = datetime.now(UTC) + timedelta(days=10)
+    value = int(soon.timestamp()) if shape == "epoch" else soon.strftime("%Y-%m-%dT%H:%M:%SZ")
+    transport, _ = _models_api({"model-a": _model("model-a", value), "model-b": _model("model-b", None)})
+
+    status = (await health_probe._openai_model_lifecycle(transport))["status"]
+
+    assert f"model-a shuts down {soon.date().isoformat()}" in status
+
+
+async def test_the_model_id_is_encoded_into_the_path(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-a-real-key")
+    monkeypatch.setenv("OPENAI_MODEL", "odd/model?x")
+    monkeypatch.setenv("OPENAI_FALLBACK_MODEL", "odd/model?x")
+    seen: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.raw_path.decode())
+        return _model("odd/model?x", None)
+
+    await health_probe._openai_model_lifecycle(httpx.MockTransport(handle))
+
+    assert seen == ["/v1/models/odd%2Fmodel%3Fx"]
+
+
 async def test_no_key_is_a_config_gap():
     """The suite pins OPENAI_API_KEY blank (#1089); staging must have one."""
     assert await health_probe._openai_model_lifecycle() == {"status": "not_configured"}
