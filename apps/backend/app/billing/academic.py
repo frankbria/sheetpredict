@@ -82,6 +82,15 @@ _RECHECK_PROGRESS = (
     "academic_reminder_sent_at",
     "academic_handled_at",
 )
+#: An owed move to Pro (`academic_recheck.finish_move`). Kept when the row leaves
+#: Academic, so the move's email still goes out, but cleared by a new stamp: a
+#: move recorded for an earlier qualification must never act on this one.
+_OWED_MOVE = (
+    "academic_pro_move_owed_at",
+    "academic_pro_move_due",
+    "academic_pro_move_subscription_id",
+    "academic_pro_move_switched_at",
+)
 
 
 async def _verified_account(user_id: str) -> dict[str, Any]:
@@ -147,9 +156,9 @@ async def record_academic_qualification(user_id: str) -> None:
                         "academic_subscription_id": "$stripe_subscription_id",
                     }
                 },
-                # A new subscription starts its re-check afresh: progress left by
-                # an earlier one must not count as this one's notice.
-                {"$unset": list(_RECHECK_PROGRESS)},
+                # A new qualification starts its re-check afresh: progress or an
+                # owed move left by an earlier one must not act on this one.
+                {"$unset": [*_RECHECK_PROGRESS, *_OWED_MOVE]},
             ],
         )
     except Exception:

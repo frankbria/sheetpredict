@@ -595,6 +595,9 @@ async def test_a_new_subscription_starts_its_recheck_afresh(academic, sent, swit
         academic_notice_sent_at=DUE - NOTICE,
         academic_reminder_sent_at=DUE - timedelta(days=7),
         academic_handled_at=DUE,
+        academic_pro_move_owed_at=DUE,
+        academic_pro_move_due=DUE,
+        academic_pro_move_subscription_id="sub_the_old_one",
     )
 
     await record_academic_qualification(user)
@@ -605,6 +608,7 @@ async def test_a_new_subscription_starts_its_recheck_afresh(academic, sent, swit
         "academic_notice_sent_at",
         "academic_reminder_sent_at",
         "academic_handled_at",
+        *academic_recheck._MOVE_FIELDS,
     ):
         assert field not in row
 

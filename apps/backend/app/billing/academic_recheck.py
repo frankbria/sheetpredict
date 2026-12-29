@@ -44,7 +44,11 @@ from typing import Any
 from bson import ObjectId
 
 from app.billing import stripe_client
-from app.billing.academic import record_academic_qualification, university_domain
+from app.billing.academic import (
+    _OWED_MOVE,
+    record_academic_qualification,
+    university_domain,
+)
 from app.config import SUPPORT_EMAIL, settings
 from app.models.subscription import PlanTier, Subscription, SubscriptionStatus
 from app.services import email_service
@@ -66,6 +70,7 @@ MOVE_SWITCHED = "academic_pro_move_switched_at"
 _MOVE_FIELDS = dict.fromkeys(
     (MOVE_OWED, MOVE_DUE, MOVE_SUBSCRIPTION, MOVE_SWITCHED), ""
 )
+assert tuple(_MOVE_FIELDS) == _OWED_MOVE, "academic.py clears the same owed-move fields"
 
 #: Prices the emails state, from the plan list (`lib/billing/plans.json`).
 ACADEMIC_PRICE = "$8"
