@@ -45,7 +45,7 @@ Per-app conventions load when you work in that app: `apps/backend/CLAUDE.md` (Fa
 
 ## Docs and licence
 - **`docs/` holds only what is current and used:** `adr/` (decision records — supersede, never rewrite), `ops/` (runbooks that workflows, scripts and the legal pages point at), `product/`, `dev/`. Session notes, sprint/story reports and per-issue demos are not committed (`/tasks/` is gitignored); history lives in git and the PRs.
-- **Licence is Apache-2.0:** `LICENSE` is the verbatim text, attribution is in `NOTICE`; `pyproject.toml`/`package.json`, `GET /` and the OpenAPI `info.license` state the same SPDX id (`tests/test_security/test_license.py`).
+- **Licence is AGPL-3.0-or-later:** `LICENSE` is the verbatim GNU text, attribution and the §13 hosted-service source offer are in `NOTICE`; `pyproject.toml`/`package.json`, `GET /` (with `source_offer`), the OpenAPI `info.license` and the footer's "AGPL-3.0 · Source" link state the same licence (`tests/test_security/test_license.py`). Releases from 2026-10-16 to 2026-12-28 were Apache-2.0.
 - **Env templates:** repo-root `.env.staging.example` and `.env.production.example` hold exactly the variables `docker-compose.deploy.yml` reads from an env file (plus `NGINX_SERVER_NAME`; not the four `scripts/deploy/compose.sh` supplies: `ENVIRONMENT`, the two image digests, `APP_VERSION`), in the same order — only values and environment-specific comments (header, Stripe key mode) differ. `apps/backend/.env.example` and `apps/frontend/.env.local.example` are local-dev; the variables both services read carry identical values and text. Change a pair together (`tests/test_security/test_env_templates.py`).
 
 ## Environment Variables

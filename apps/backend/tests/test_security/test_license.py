@@ -1,7 +1,7 @@
-"""Legal/config guard tests for the project license (issues #260, Apache-2.0 relicense).
+"""Legal/config guard tests for the project license (issues #260, AGPL-3.0 since 2026-12-28).
 
 The committed ``LICENSE`` once was a wrong-product copy-paste that contradicted the
-README. These static guards keep the Apache-2.0 declaration correct and
+README. These static guards keep the AGPL-3.0 declaration correct and
 self-consistent across LICENSE, NOTICE, README and every place the code states it.
 They read files only (no services) so they run in the service-free CI lane.
 """
@@ -19,7 +19,7 @@ README = REPO_ROOT / "README.md"
 
 HOLDER = "Noatak Enterprises, LLC"
 SOURCE_URL = "https://github.com/frankbria/sheetpredict"
-SPDX = "Apache-2.0"
+SPDX = "AGPL-3.0-or-later"
 
 
 @pytest.fixture(scope="module")
@@ -27,14 +27,16 @@ def license_text() -> str:
     return LICENSE.read_text(encoding="utf-8")
 
 
-def test_license_is_the_full_apache_2_text(license_text: str) -> None:
-    assert "Apache License" in license_text
-    assert "Version 2.0, January 2004" in license_text
-    # The whole licence, not a short notice: both ends of the terms are present.
-    assert "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION" in license_text
-    assert "END OF TERMS AND CONDITIONS" in license_text
+def test_license_is_the_verbatim_agpl_3_text(license_text: str) -> None:
+    """GNU's file, byte for byte (gnu.org/licenses/agpl-3.0.txt): attribution lives in
+    NOTICE, so nothing is prepended to the licence itself."""
+    import hashlib
+
+    digest = hashlib.sha256(LICENSE.read_bytes()).hexdigest()
+    assert digest == "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+    assert license_text.startswith("                    GNU AFFERO GENERAL PUBLIC LICENSE")
     # A previous licence must not survive alongside it.
-    assert "GNU" not in license_text
+    assert "Apache License" not in license_text
     assert "CodeFRAME" not in license_text
 
 
@@ -43,13 +45,18 @@ def test_notice_names_the_product_holder_and_source() -> None:
     assert "SheetPredict" in notice
     assert HOLDER in notice
     assert SOURCE_URL in notice
+    assert "GNU Affero General Public License" in notice
+    # The §13 offer for users of the hosted service, and the earlier Apache releases.
+    assert "section 13" in notice
     assert "Apache License, Version 2.0" in notice
 
 
 def test_readme_states_the_same_license() -> None:
     readme = README.read_text(encoding="utf-8")
-    assert "Apache" in readme
-    assert "AGPL" not in readme
+    assert "GNU Affero General Public License" in readme
+    assert "license-AGPL" in readme  # the badge
+    # Apache appears only in the note on the earlier releases, never as the licence.
+    assert "Licensed under the [Apache" not in readme
 
 
 @pytest.mark.parametrize(
@@ -70,6 +77,8 @@ async def test_root_endpoint_states_license_and_source() -> None:
     payload = await root()
     assert payload["license"] == SPDX
     assert payload["source_code"] == SOURCE_URL
+    assert "section 13" in payload["source_offer"]
+    assert SOURCE_URL in payload["source_offer"]
 
 
 # ── The legal pages must name the same entity as NOTICE ──────────────────

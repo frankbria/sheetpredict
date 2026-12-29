@@ -57,4 +57,4 @@ read [AGENTS.md](AGENTS.md) before changing framework code.
 
 ## License
 
-Apache 2.0. See [LICENSE](../../LICENSE) in the repo root.
+AGPL-3.0-or-later. See [LICENSE](../../LICENSE) in the repo root.

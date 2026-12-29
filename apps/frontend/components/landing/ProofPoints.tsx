@@ -12,7 +12,7 @@ const PROOF_POINTS = [
   },
   {
     title: 'Safe with real data',
-    copy: `${COMPANY.piiProof}; every AI feature works without an AI key; one-click erasure; Apache 2.0 source you can read and self-host.`,
+    copy: `${COMPANY.piiProof}; every AI feature works without an AI key; one-click erasure; AGPL-3.0 source you can read and self-host.`,
   },
 ]
 
