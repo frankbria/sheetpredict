@@ -136,6 +136,12 @@ sites: touch only that site file and its link, and check the other sites still a
 after the reload. The script writes nothing while `NGINX_SERVER_NAME` is blank, so set
 it in `.env.production` once the certificate exists, then run it.
 
+**Accepted residual risk (#1330).** The wrapper checks that the commit is on `main`, but
+only the shape of the two digests. The link between the digests and the commit is the
+workflow's `staging-passed` check, in CI. Someone able to write the request as `deploy`
+could pair a `main` commit with another image from this repository's registry path.
+#1330 adds an on-box check of each image's revision label.
+
 ## Ports
 
 Both environments publish the backend on `127.0.0.1:8010` and the frontend on
