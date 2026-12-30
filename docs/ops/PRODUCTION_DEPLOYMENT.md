@@ -109,6 +109,17 @@ install -o deploy -g deploy -m 0600 /dev/null /var/lib/prod-deploy/sheetpredict/
 deploy ALL=(root) NOPASSWD: /usr/local/sbin/prod-deploy-sheetpredict ""
 ```
 
+The wrapper empties the request as soon as it reads it, so each request is used once.
+It asks GitHub's compare API without a token (60 calls an hour per address), and
+refuses the deploy when GitHub can't answer. Its exit code is the run's verdict:
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Deployed and healthy. |
+| 1 | Refused; nothing on the box changed. The log says why. |
+| 3 | Another SheetPredict deploy is running. |
+| 4 | Deployed, but the health gate failed: the new images run unchecked. The log ends with `backend_state.sh`'s report. Roll back once, or fix forward. |
+
 `/opt/sheetpredict` is a root-owned clone of this repository holding `.env.production`.
 A change to the wrapper takes effect only when an operator installs it again.
 

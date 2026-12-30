@@ -357,3 +357,62 @@ def test_the_wrapper_runs_the_same_health_gate_as_staging():
         assert gate in text
     staging = (REPO_ROOT / ".github/workflows/deploy.yml").read_text()
     assert "http://localhost:8010/health/ready" in staging
+
+
+def _on_main(
+    tmp_path: Path, answer: str, curl_exit: int = 0
+) -> subprocess.CompletedProcess:
+    """Run require_on_main against a stand-in curl that prints GitHub's answer."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (tmp_path / "answer.json").write_text(answer)
+    curl = bin_dir / "curl"
+    curl.write_text(f'#!/bin/bash\ncat "{tmp_path}/answer.json"\nexit {curl_exit}\n')
+    curl.chmod(0o755)
+    return subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'source "{WRAPPER}"; set -o pipefail; APP_VERSION={COMMIT}; require_on_main',
+        ],
+        env={"PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("status", ["ahead", "identical"])
+def test_the_wrapper_deploys_a_commit_github_reports_on_main(tmp_path, status):
+    result = _on_main(tmp_path, f'{{"status": "{status}"}}')
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("answer", "curl_exit"),
+    [
+        ('{"status": "behind"}', 0),
+        ('{"status": "diverged"}', 0),
+        ("<html>rate limited</html>", 0),
+        ('{"message": "Not Found"}', 22),
+        ("", 6),
+    ],
+)
+def test_the_wrapper_refuses_a_commit_not_shown_on_main(tmp_path, answer, curl_exit):
+    """A branch commit, an unreadable answer or no answer at all is refused, never waved through."""
+    result = _on_main(tmp_path, answer, curl_exit)
+
+    assert result.returncode == 1
+    assert "REFUSED" in result.stderr
+
+
+def test_a_request_is_used_once_and_a_failed_gate_has_its_own_exit():
+    text = WRAPPER.read_text()
+
+    read = text.index('head -c 1024 -- "$request_file"')
+    emptied = text.index(': >"$request_file"')
+    assert read < emptied < text.index("parse_request <<<")
+    assert "scripts/deploy/backend_state.sh" in text
+    assert 'one rollback returns to the previous record)" 4' in text
