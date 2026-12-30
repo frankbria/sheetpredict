@@ -43,6 +43,11 @@ DEFAULT_OPENAI_MODEL = "gpt-6-luna"
 #: parameters as the default. `OPENAI_FALLBACK_MODEL` overrides it.
 DEFAULT_OPENAI_FALLBACK_MODEL = "gpt-6.1-terra"
 
+# The production OpenAI project allows only the two defaults above (an owner-set
+# allowlist, 30 Dec 2026). Changing either default, or setting `OPENAI_MODEL` /
+# `OPENAI_FALLBACK_MODEL` to another model, needs the owner to allow it there
+# first, or every call is refused (docs/ops/CREDENTIAL_ROTATION.md).
+
 #: Every model this code may name by default. `test_openai_client_registry.py`
 #: holds both defaults inside it, and the staging health probe reports a model
 #: that OpenAI has scheduled for shutdown (#1295).

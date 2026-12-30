@@ -32,9 +32,9 @@ fails if compose interpolates a secret this table does not name.
 | `MONGODB_DB` | yes | yes | | | not a secret, but both halves must agree (#545) |
 | `REDIS_PASSWORD` | yes (in `REDIS_URL`) | | yes | | rotate all three together or the backend cannot reach the cache |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | yes | | | IAM user | a dead key or a missing bucket shows as `s3: unhealthy` in the probe |
-| `OPENAI_API_KEY` | yes | | | OpenAI dashboard | the app degrades to rule-based fallbacks; the probe still fails |
+| `OPENAI_API_KEY` | yes | | | OpenAI dashboard | the app degrades to rule-based fallbacks; the probe still fails. The key's project has a monthly spend limit and a model allowlist (`gpt-6-luna`, `gpt-6.1-terra`), both set by the owner: a new key must be in the same project, and changing `OPENAI_MODEL` or `OPENAI_FALLBACK_MODEL` (or either default in `app/utils/openai_client.py`) needs the owner to allow the new model first, or every call is refused |
 | `NEXTAUTH_SECRET` | yes | yes | | `ARTIFACT_SIGNING_KEY` fallback — read `docs/ops/ARTIFACT_INTEGRITY.md` **before** rotating | rotating invalidates every session and, unless the signing key is pinned, every signed model artifact. `docker-compose.deploy.yml` does not pass `ARTIFACT_SIGNING_KEY` today, so on staging it cannot be pinned without adding it there first |
-| `GOOGLE_CLIENT_SECRET` (`GOOGLE_CLIENT_ID`) | | yes | | Google Cloud console — redirect URI must still match `NEXTAUTH_URL` | |
+| `GOOGLE_CLIENT_SECRET` (`GOOGLE_CLIENT_ID`) | | yes | | Google Cloud console — redirect URI must still match `NEXTAUTH_URL` | the client moved to a new Google Cloud project on 30 Dec 2026 and the old client is deleted. An env backup on either box made before then still holds the old pair: before restoring one, put the live `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` into it, or Google sign-in fails with `invalid_client` |
 | `GITHUB_SECRET` (`GITHUB_ID`) | | yes | | GitHub OAuth app | |
 | `MICROSOFT_CLIENT_SECRET` (`MICROSOFT_CLIENT_ID`) | | yes | | Microsoft Entra admin center → App registrations → SheetPredict → Certificates & secrets (a secret expires: note its date) | optional; set both or neither, or the frontend refuses to start. An expired secret fails only Microsoft sign-in |
 | `STRIPE_SECRET_KEY` | yes | | | Stripe dashboard | |
