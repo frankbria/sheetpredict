@@ -16,17 +16,21 @@ name: Deploy (Production)
 # without waiting on the owner). The `Production` environment is limited to main.
 #
 # Application secrets live in .env.production ON THE PRODUCTION BOX, never in CI.
-# The `Production` environment holds only the deploy credentials:
-#   SSH_KEY            - private key authorized for DEPLOY_USER on HOST (required)
-#   HOST               - the production box's bare TAILNET machine name (required)
-#   SSH_KNOWN_HOSTS    - pinned host key(s) for HOST, labelled with HOST (required)
-#   DEPLOY_USER        - required (no root default on a box shared with other sites)
-#   DEPLOY_PATH        - required
+# The production box is shared with other businesses, so CI never gets root or docker
+# there. It logs in over Tailscale SSH as the unprivileged `deploy` user, writes a
+# request file, and runs one root-owned wrapper with sudo, no arguments
+# (scripts/deploy/prod-deploy-sheetpredict, installed by an operator from a merged
+# commit). The wrapper fixes the deploy directory, the image names and the health
+# checks. The nginx site is installed once by an operator, never by this workflow.
+# The `Production` environment holds:
+#   HOST               - secret: the production box's bare TAILNET machine name
+#   SSH_KNOWN_HOSTS    - secret: the box's pinned host key, labelled with HOST
+#   DEPLOY_USER        - variable: `deploy`
 # TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET are repository-level, as for staging; the
-# tailnet ACL must let tag:ci reach the production box on port 22.
+# tailnet policy lets tag:ci SSH to the production box as `deploy`.
 # The staging side is read with the `Development` environment's credentials.
 #
-# Until the production secrets are all set the deploy job stops with an error naming
+# Until the production settings are all set the deploy job stops with an error naming
 # the missing ones: unlike staging's automatic deploy, this one is asked for, so a
 # no-op would hide that nothing was deployed.
 
@@ -132,34 +136,29 @@ jobs:
     environment: Production
     timeout-minutes: 25
     permissions:
-      contents: read
-      # The box pulls the images with this job's token, as for staging.
+      # The box pulls the images with this job's token, handed to the wrapper on stdin.
       packages: read
     env:
       HOST: ${{ secrets.HOST }}
-      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-      SSH_KEY_FILE: /home/runner/.ssh/production_key
+      # The unprivileged `deploy` user (an environment VARIABLE, not a secret). It cannot run
+      # docker; it may only write the request file and run the root-owned wrapper with sudo.
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Check deploy secrets are configured
+      - name: Check deploy settings are configured
         env:
-          SSH_KEY: ${{ secrets.SSH_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
           missing=()
-          [ -n "$SSH_KEY" ]         || missing+=("SSH_KEY")
-          [ -n "$HOST" ]            || missing+=("HOST")
-          [ -n "$SSH_KNOWN_HOSTS" ] || missing+=("SSH_KNOWN_HOSTS")
-          [ -n "$DEPLOY_USER" ]     || missing+=("DEPLOY_USER")
-          [ -n "$DEPLOY_PATH" ]     || missing+=("DEPLOY_PATH")
+          [ -n "$HOST" ]            || missing+=("HOST (secret)")
+          [ -n "$SSH_KNOWN_HOSTS" ] || missing+=("SSH_KNOWN_HOSTS (secret)")
+          [ -n "$DEPLOY_USER" ]     || missing+=("DEPLOY_USER (variable)")
           if [ "${#missing[@]}" -gt 0 ]; then
-            echo "::error::Production secrets not set: ${missing[*]}. See the deploy-production.yml header."
+            echo "::error::Production settings not set: ${missing[*]}. See the deploy-production.yml header."
             exit 1
           fi
 
+      # The box accepts SSH only from the tailnet; Tailscale SSH authorizes tag:ci as `deploy`,
+      # so there is no SSH key for this job to hold.
       - name: Connect to Tailscale
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
@@ -167,95 +166,48 @@ jobs:
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci
 
-      - name: Configure SSH
+      - name: Pin the host key
         env:
-          SSH_KEY: ${{ secrets.SSH_KEY }}
           SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
           umask 077
           mkdir -p ~/.ssh
-          printf '%s\n' "$SSH_KEY" > "$SSH_KEY_FILE"
           printf '%s\n' "$SSH_KNOWN_HOSTS" >> ~/.ssh/known_hosts
 
-      - name: Choose the images
-        id: images
+      - name: Write the deploy request
         env:
           MODE: ${{ inputs.mode }}
-          STAGING_VERSION: ${{ needs.staging-record.outputs.app_version }}
-          STAGING_BACKEND: ${{ needs.staging-record.outputs.backend }}
-          STAGING_FRONTEND: ${{ needs.staging-record.outputs.frontend }}
+          APP_VERSION: ${{ needs.staging-record.outputs.app_version }}
+          BACKEND_IMAGE: ${{ needs.staging-record.outputs.backend }}
+          FRONTEND_IMAGE: ${{ needs.staging-record.outputs.frontend }}
         run: |
-          set -o pipefail
+          # A rollback names no images: the wrapper deploys the box's own previous record.
           if [ "$MODE" = promote ]; then
-            printf 'APP_VERSION=%s\nBACKEND_IMAGE=%s\nFRONTEND_IMAGE=%s\n' \
-              "$STAGING_VERSION" "$STAGING_BACKEND" "$STAGING_FRONTEND" | tee -a "$GITHUB_OUTPUT"
+            printf 'MODE=promote\nAPP_VERSION=%s\nBACKEND_IMAGE=%s\nFRONTEND_IMAGE=%s\n' \
+              "$APP_VERSION" "$BACKEND_IMAGE" "$FRONTEND_IMAGE" > request
           else
-            RECORD=previous ON_BOX_FORWARD=RECORD \
-              scripts/deploy/on_box.sh scripts/deploy/read_record.sh | tee -a "$GITHUB_OUTPUT"
+            printf 'MODE=rollback\n' > request
           fi
+          cat request
+          # A fixed remote command: nothing from the request is in the command string.
+          ssh -o BatchMode=yes "$DEPLOY_USER@$HOST" 'cat > /var/lib/prod-deploy/sheetpredict/request' < request
 
-      - name: Deploy over SSH
+      - name: Deploy (the host's wrapper pulls, starts and health-checks)
         env:
-          APP_VERSION: ${{ steps.images.outputs.APP_VERSION }}
-          BACKEND_IMAGE: ${{ steps.images.outputs.BACKEND_IMAGE }}
-          FRONTEND_IMAGE: ${{ steps.images.outputs.FRONTEND_IMAGE }}
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ON_BOX_FORWARD: APP_VERSION BACKEND_IMAGE FRONTEND_IMAGE REGISTRY_USER REGISTRY_TOKEN
+          MODE: ${{ inputs.mode }}
         run: |
-          # deploy_images.sh refuses anything but two digest references and a box
-          # without exactly one env file (.env.production here).
-          scripts/deploy/on_box.sh scripts/deploy/deploy_images.sh
+          # The wrapper (scripts/deploy/prod-deploy-sheetpredict, installed as root) checks the
+          # request, checks the commit is on main, runs deploy_images.sh from the fixed deploy
+          # directory and the same health gate as staging. Its exit code is the verdict.
+          printf '%s\n%s\n' "$REGISTRY_USER" "$REGISTRY_TOKEN" \
+            | ssh -o BatchMode=yes "$DEPLOY_USER@$HOST" 'sudo -n /usr/local/sbin/prod-deploy-sheetpredict'
           {
-            echo "## Deployed to production (${{ inputs.mode }})"
+            echo "## Deployed to production ($MODE)"
             echo
-            echo "- commit: \`$APP_VERSION\`"
-            echo "- backend: \`$BACKEND_IMAGE\`"
-            echo "- frontend: \`$FRONTEND_IMAGE\`"
+            echo "The request:"
+            echo '```'
+            cat request
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Apply nginx edge config
-        timeout-minutes: 5
-        env:
-          # The same template as staging, rendered from production's env file into a
-          # site file of its own; a failed `nginx -t` restores the previous file.
-          NGINX_ENV_FILE: .env.production
-          NGINX_TARGET: /etc/nginx/sites-available/sheetpredict-production.conf
-          ON_BOX_FORWARD: NGINX_ENV_FILE NGINX_TARGET
-        run: |
-          scripts/deploy/on_box.sh scripts/deploy/apply_nginx_conf.sh
-
-      - name: Health check
-        run: |
-          # The same gate as staging (deploy.yml): /health/ready, then the
-          # per-subsystem probe in the fresh container, then the frontend's half.
-          scripts/deploy/on_box.sh <<'REMOTE'
-          set -e
-          for i in $(seq 1 12); do
-            if curl -fsS http://localhost:8010/health/ready >/dev/null; then
-              echo 'Backend ready.'; break
-            fi
-            if [ $i -eq 12 ]; then echo 'Backend did not become ready in time.'; exit 1; fi
-            echo "Waiting for backend readiness ($i/12)..."; sleep 10
-          done
-          cd "$DEPLOY_PATH"
-          scripts/deploy/compose.sh exec -T backend python -m app.health_probe
-          REMOTE
-          frontend=0
-          scripts/deploy/on_box.sh scripts/deploy/frontend_probe.sh \
-            > /tmp/frontend-probe.txt || frontend=$?
-          cat /tmp/frontend-probe.txt
-          grep -q '^frontend: ' /tmp/frontend-probe.txt || { echo "The frontend probe printed no verdict (exit $frontend)."; exit 1; }
-          exit "$frontend"
-
-      - name: Backend container state
-        if: failure()
-        run: |
-          scripts/deploy/on_box.sh scripts/deploy/backend_state.sh \
-            > /tmp/state.txt 2>&1 || echo "(state dump failed: exit $?)" >> /tmp/state.txt
-          cat /tmp/state.txt
-          { echo "## Backend container state"; echo; echo '```'; cat /tmp/state.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Remove SSH key
-        if: always()
-        run: rm -f "$SSH_KEY_FILE"

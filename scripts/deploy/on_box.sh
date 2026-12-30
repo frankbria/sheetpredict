@@ -8,8 +8,7 @@
 #   REMOTE
 #
 # Needs HOST, DEPLOY_USER and DEPLOY_PATH in the environment, and the key the
-# workflow's "Configure SSH" step writes (SSH_KEY_FILE, default ~/.ssh/staging_key;
-# deploy-production.yml writes its own key to ~/.ssh/production_key). ON_BOX_FORWARD="NAME OTHER" also hands the
+# workflow's "Configure SSH" step writes. ON_BOX_FORWARD="NAME OTHER" also hands the
 # body those variables (see the end of this file).
 #
 # Two things it exists to get right, both of which were wrong in every step that
@@ -51,4 +50,4 @@ forwarded_exports() {
 exports=$(forwarded_exports)
 
 { printf '%s\n' "$exports"; cat -- "${1:--}"; } \
-  | ssh -i "${SSH_KEY_FILE:-$HOME/.ssh/staging_key}" -o BatchMode=yes "$DEPLOY_USER@$HOST" "$remote"
+  | ssh -i ~/.ssh/staging_key -o BatchMode=yes "$DEPLOY_USER@$HOST" "$remote"

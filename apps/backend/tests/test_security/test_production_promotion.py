@@ -151,21 +151,16 @@ def test_a_promote_deploys_exactly_the_digests_staging_runs():
         "backend": "${{ steps.record.outputs.BACKEND_IMAGE }}",
         "frontend": "${{ steps.record.outputs.FRONTEND_IMAGE }}",
     }
-    choose = next(s for s in production["steps"] if s.get("id") == "images")
-    assert (
-        choose["env"]["STAGING_BACKEND"]
-        == "${{ needs.staging-record.outputs.backend }}"
+    request = next(
+        s for s in production["steps"] if s["name"] == "Write the deploy request"
     )
-    assert (
-        choose["env"]["STAGING_FRONTEND"]
-        == "${{ needs.staging-record.outputs.frontend }}"
-    )
-    deploy = next(s for s in production["steps"] if s["name"] == "Deploy over SSH")
-    assert deploy["env"]["BACKEND_IMAGE"] == "${{ steps.images.outputs.BACKEND_IMAGE }}"
-    assert (
-        deploy["env"]["FRONTEND_IMAGE"] == "${{ steps.images.outputs.FRONTEND_IMAGE }}"
-    )
-    assert "scripts/deploy/deploy_images.sh" in deploy["run"]
+    assert request["env"] == {
+        "MODE": "${{ inputs.mode }}",
+        "APP_VERSION": "${{ needs.staging-record.outputs.app_version }}",
+        "BACKEND_IMAGE": "${{ needs.staging-record.outputs.backend }}",
+        "FRONTEND_IMAGE": "${{ needs.staging-record.outputs.frontend }}",
+    }
+    assert "/var/lib/prod-deploy/sheetpredict/request" in request["run"]
 
 
 def test_a_promote_needs_a_passed_staging_run_of_these_exact_images():
@@ -210,43 +205,252 @@ def test_staging_uploads_only_the_images_its_health_gate_passed():
     assert upload["with"]["name"] == "staging-passed"
 
 
-def test_a_rollback_reads_productions_previous_record_and_skips_staging():
+def test_a_rollback_names_no_images_and_skips_staging():
+    """The box rolls back to its own previous record; CI cannot name what to roll to."""
     doc = _workflow()
     production = doc["jobs"]["deploy-production"]
-    choose = next(s for s in production["steps"] if s.get("id") == "images")
+    request = next(
+        s for s in production["steps"] if s["name"] == "Write the deploy request"
+    )
 
-    assert "RECORD=previous ON_BOX_FORWARD=RECORD" in choose["run"]
+    assert "printf 'MODE=rollback\\n' > request" in request["run"]
     assert "inputs.mode == 'promote'" in doc["jobs"]["staging-record"]["if"]
     assert "inputs.mode == 'rollback'" in production["if"]
     assert "needs.staging-record.result == 'success'" in production["if"]
 
 
-def test_production_runs_the_same_health_gate_as_staging():
-    production = _steps_text(_workflow()["jobs"]["deploy-production"])
-
-    for gate in (
-        "http://localhost:8010/health/ready",
-        "python -m app.health_probe",
-        "scripts/deploy/frontend_probe.sh",
-    ):
-        assert gate in production
-
-
-def test_production_uses_its_own_key_file_and_removes_it():
+def test_ci_gets_neither_root_nor_docker_nor_nginx_on_the_shared_box():
+    """CI logs in as the unprivileged deploy user over Tailscale SSH (no key), and its
+    only privileged act is the root-owned wrapper, run with no arguments. Nothing it
+    sends lands in a remote command line."""
     production = _workflow()["jobs"]["deploy-production"]
+    text = _steps_text(production)
 
-    assert production["env"]["SSH_KEY_FILE"].endswith("/production_key")
-    last = production["steps"][-1]
-    assert last["if"] == "always()" and 'rm -f "$SSH_KEY_FILE"' in last["run"]
+    assert production["env"]["DEPLOY_USER"] == "${{ vars.DEPLOY_USER }}"
+    assert production["permissions"] == {"packages": "read"}
+    remote = [
+        line.split('"$DEPLOY_USER@$HOST" ', 1)[1]
+        for line in text.splitlines()
+        if '"$DEPLOY_USER@$HOST" ' in line
+    ]
+    assert remote == [
+        "'cat > /var/lib/prod-deploy/sheetpredict/request' < request",
+        "'sudo -n /usr/local/sbin/prod-deploy-sheetpredict'",
+    ]
+    for absent in ("SSH_KEY", "on_box.sh", "nginx", "docker ", "DEPLOY_PATH"):
+        assert absent not in text, absent
+    assert not any(
+        "SSH_KEY" in str(step.get("env", {})) for step in production["steps"]
+    )
 
 
-def test_missing_production_secrets_fail_the_run_instead_of_skipping():
+def test_missing_production_settings_fail_the_run_instead_of_skipping():
     """Asked for by hand, a silent no-op would read as a deploy that happened."""
     production = _workflow()["jobs"]["deploy-production"]
-    preflight = production["steps"][1]
+    preflight = production["steps"][0]
 
-    assert preflight["name"] == "Check deploy secrets are configured"
+    assert preflight["name"] == "Check deploy settings are configured"
     assert "::error::" in preflight["run"] and "exit 1" in preflight["run"]
-    assert "configured=false" not in preflight["run"]
-    for name in ("SSH_KEY", "HOST", "SSH_KNOWN_HOSTS", "DEPLOY_USER", "DEPLOY_PATH"):
-        assert f'missing+=("{name}")' in preflight["run"]
+    for name in ("HOST", "SSH_KNOWN_HOSTS", "DEPLOY_USER"):
+        assert f'missing+=("{name} (' in preflight["run"]
+
+
+# ── prod-deploy-sheetpredict (the root wrapper) ─────────────────────────────
+
+WRAPPER = REPO_ROOT / "scripts" / "deploy" / "prod-deploy-sheetpredict"
+PROMOTE = (
+    f"MODE=promote\nAPP_VERSION={COMMIT}\n"
+    f"BACKEND_IMAGE={BACKEND}\nFRONTEND_IMAGE={FRONTEND}\n"
+)
+
+
+def _parse(request: str) -> subprocess.CompletedProcess:
+    """Source the wrapper (which then deploys nothing) and parse one request."""
+    script = (
+        f'source "{WRAPPER}"; parse_request; '
+        'printf "%s|%s|%s|%s\\n" "$MODE" "$APP_VERSION" "$BACKEND_IMAGE" "$FRONTEND_IMAGE"'
+    )
+    return subprocess.run(
+        ["bash", "-c", script],
+        input=request,
+        env={"PATH": os.environ["PATH"]},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
+def test_the_wrapper_accepts_a_promote_of_three_well_formed_values():
+    result = _parse(PROMOTE)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"promote|{COMMIT}|{BACKEND}|{FRONTEND}\n"
+
+
+def test_the_wrapper_accepts_a_bare_rollback():
+    result = _parse("MODE=rollback\n")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "rollback|||\n"
+
+
+@pytest.mark.parametrize(
+    ("request_text", "reason"),
+    [
+        (PROMOTE.replace(COMMIT, COMMIT[:12]), "APP_VERSION"),
+        (PROMOTE.replace(COMMIT, COMMIT.upper()), "APP_VERSION"),
+        (PROMOTE.replace(BACKEND, BACKEND.replace("@sha256:", ":")), "BACKEND_IMAGE"),
+        (
+            PROMOTE.replace(BACKEND, BACKEND.replace("sheetpredict/", "other/")),
+            "BACKEND_IMAGE",
+        ),
+        (PROMOTE.replace(FRONTEND, BACKEND), "FRONTEND_IMAGE"),
+        (PROMOTE.replace("MODE=promote", "MODE=build"), "MODE"),
+        (PROMOTE + "MODE=rollback\n", "more than four"),
+        (
+            PROMOTE.replace("APP_VERSION=", "MODE=promote\nAPP_VERSION=", 1).replace(
+                "FRONTEND_IMAGE=" + FRONTEND + "\n", ""
+            ),
+            "twice",
+        ),
+        (PROMOTE.replace("MODE=promote", "MODE=promote;id"), "not NAME=value"),
+        (PROMOTE.replace("MODE=promote", "PATH=/tmp"), "not NAME=value"),
+        ("MODE=rollback\nAPP_VERSION=" + COMMIT + "\n", "names no images"),
+        ("", "MODE"),
+    ],
+)
+def test_the_wrapper_refuses_a_malformed_request(request_text, reason):
+    result = _parse(request_text)
+
+    assert result.returncode == 1
+    assert "REFUSED" in result.stderr and reason in result.stderr
+    assert result.stdout == ""
+
+
+def test_the_wrapper_fixes_where_and_what_it_deploys():
+    text = WRAPPER.read_text()
+
+    for fixed in (
+        "LIVE_DIR=/opt/sheetpredict",
+        "REQ_DIR=/var/lib/prod-deploy/$APP",
+        "IMAGES=ghcr.io/frankbria/sheetpredict",
+        "HEALTH_URL=http://localhost:8010/health/ready",
+    ):
+        assert fixed in text
+    # Only a merged commit's scripts run as root.
+    assert "compare/$APP_VERSION...main" in text
+    assert text.index("then require_on_main;") < text.index('deploy_images.sh" </dev/null')
+    # Nothing from the caller's environment survives into the deploy.
+    assert "exec /usr/bin/env -i PROD_DEPLOY_CLEAN=1" in text
+    assert "(( $# == 0 )) || die" in text
+    # The request file: only deploy may write it, and it is no other file's link.
+    assert """stat -c '%U %a %h' "$request_file")" == "deploy 600 1" ]]""" in text
+
+
+def test_the_wrapper_runs_the_same_health_gate_as_staging():
+    text = WRAPPER.read_text()
+
+    for gate in (
+        "python -m app.health_probe",
+        "scripts/deploy/frontend_probe.sh",
+        "grep -q '^frontend: '",
+    ):
+        assert gate in text
+    staging = (REPO_ROOT / ".github/workflows/deploy.yml").read_text()
+    assert "http://localhost:8010/health/ready" in staging
+
+
+def _on_main(
+    tmp_path: Path, answer: str, curl_exit: int = 0
+) -> subprocess.CompletedProcess:
+    """Run require_on_main against a stand-in curl that prints GitHub's answer."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (tmp_path / "answer.json").write_text(answer)
+    curl = bin_dir / "curl"
+    curl.write_text(f'#!/bin/bash\ncat "{tmp_path}/answer.json"\nexit {curl_exit}\n')
+    curl.chmod(0o755)
+    return subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'source "{WRAPPER}"; set -o pipefail; APP_VERSION={COMMIT}; require_on_main',
+        ],
+        env={"PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("status", ["ahead", "identical"])
+def test_the_wrapper_deploys_a_commit_github_reports_on_main(tmp_path, status):
+    result = _on_main(tmp_path, f'{{"status": "{status}"}}')
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("answer", "curl_exit"),
+    [
+        ('{"status": "behind"}', 0),
+        ('{"status": "diverged"}', 0),
+        ("<html>rate limited</html>", 0),
+        ('{"message": "Not Found"}', 22),
+        ("", 6),
+    ],
+)
+def test_the_wrapper_refuses_a_commit_not_shown_on_main(tmp_path, answer, curl_exit):
+    """A branch commit, an unreadable answer or no answer at all is refused, never waved through."""
+    result = _on_main(tmp_path, answer, curl_exit)
+
+    assert result.returncode == 1
+    assert "REFUSED" in result.stderr
+
+
+def test_a_request_is_used_once_and_a_failed_gate_has_its_own_exit():
+    text = WRAPPER.read_text()
+
+    read = text.index('head -c 1024 -- "$request_file"')
+    emptied = text.index(': >"$request_file"')
+    assert read < emptied < text.index("parse_request <<<")
+    assert "scripts/deploy/backend_state.sh" in text
+    assert 'one rollback returns to the previous record)" 4' in text
+
+
+def test_the_wrapper_refuses_a_live_tree_root_does_not_own(tmp_path):
+    """Root runs the live checkout's scripts, so a tree anyone else owns runs nothing."""
+    deploy = tmp_path / "scripts" / "deploy"
+    deploy.mkdir(parents=True)
+    (deploy / "deploy_images.sh").write_text("#!/bin/bash\n")
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'source "{WRAPPER}"; LIVE_DIR="{tmp_path}"; require_root_owned_tree',
+        ],
+        env={"PATH": os.environ["PATH"]},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert os.getuid() != 0, "run as root, this test proves nothing"
+    assert result.returncode == 1
+    assert f"{tmp_path} is not owned by root" in result.stderr
+
+
+def test_only_a_promote_asks_github_and_the_tree_is_checked_first():
+    text = WRAPPER.read_text()
+    run = text[text.index("run_deploy() {") :]
+
+    assert run.index("require_root_owned_tree") < run.index("parse_request <<<")
+    assert (
+        "if [[ $MODE == promote ]]; then require_on_main; else read_previous; fi" in run
+    )
+    # Nothing the deploy starts inherits the lock's descriptor.
+    assert 'deploy_images.sh" </dev/null 9>&-' in run
+    assert "health_gate 9>&-" in run

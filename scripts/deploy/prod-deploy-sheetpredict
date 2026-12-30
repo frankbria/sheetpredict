@@ -1,0 +1,185 @@
+#!/bin/bash
+# prod-deploy-sheetpredict: the only thing the production box's unprivileged `deploy` user may run as
+# root for SheetPredict (#832, #833). Same shape as the box's other apps' wrappers. An operator installs
+# this file, as root, from a commit merged into main:
+#
+#   install -o root -g root -m 0755 scripts/deploy/prod-deploy-sheetpredict /usr/local/sbin/
+#   sudoers: deploy ALL=(root) NOPASSWD: /usr/local/sbin/prod-deploy-sheetpredict ""
+#
+# deploy-production.yml logs in as `deploy` over the tailnet and runs, with no arguments:
+#   sudo -n /usr/local/sbin/prod-deploy-sheetpredict
+#
+# Inputs, all untrusted:
+#   /var/lib/prod-deploy/sheetpredict/request   written by CI, owned by deploy:
+#       MODE=promote                  MODE=rollback
+#       APP_VERSION=<40-hex commit>   (a rollback names nothing else: it deploys the
+#       BACKEND_IMAGE=<digest ref>     box's own .deploy-images.previous.env)
+#       FRONTEND_IMAGE=<digest ref>
+#   stdin   line 1 the GHCR user, line 2 the job's short-lived GITHUB_TOKEN
+#
+# Fixed here, never taken from the caller: the deploy directory, the image names, the health checks.
+# What runs as root is this file and the deploy directory's own scripts, at a commit this wrapper has
+# checked is on main (GitHub's public compare API), so only reviewed and merged code runs. CI uploads
+# no file, so there is nothing to approve per change. The registry login lives in deploy_images.sh's
+# throwaway docker config, removed on exit. The nginx site is installed by an operator, never here.
+#
+# A request is used once: the wrapper empties the file as soon as it has read it, so a request CI
+# did not write afresh is refused, and a refused request needs a new workflow run. A rollback reads the live checkout's own read_record.sh, which is
+# the tree the last deploy checked out (on main when it was deployed).
+# GitHub's compare API is asked without a token (60 calls an hour per address), for a promote only;
+# when it can't answer, the promote is refused, never waved through. The live checkout must be
+# root-owned and not group- or world-writable, or nothing runs.
+#
+# Exit: 0 deployed and healthy; 1 refused, nothing changed; 3 another SheetPredict deploy is running;
+# 4 deployed but the health gate failed (the new images run, unchecked: roll back once, or fix forward).
+
+APP=sheetpredict
+REQ_DIR=/var/lib/prod-deploy/$APP
+LIVE_DIR=/opt/sheetpredict
+REPO=frankbria/sheetpredict
+IMAGES=ghcr.io/frankbria/sheetpredict
+HEALTH_URL=http://localhost:8010/health/ready
+
+die() { printf '[prod-deploy] REFUSED: %s\n' "$1" >&2; exit "${2:-1}"; }
+log() { printf '[prod-deploy] %s\n' "$*"; }
+
+# The three values a deploy needs, each in the only shape it may have.
+check_images() {
+  [[ $APP_VERSION =~ ^[0-9a-f]{40}$ ]] || die "APP_VERSION is not a full 40-character lowercase hex commit"
+  [[ $BACKEND_IMAGE =~ ^${IMAGES//./\\.}/backend@sha256:[0-9a-f]{64}$ ]] \
+    || die "BACKEND_IMAGE is not a $IMAGES/backend digest reference"
+  [[ $FRONTEND_IMAGE =~ ^${IMAGES//./\\.}/frontend@sha256:[0-9a-f]{64}$ ]] \
+    || die "FRONTEND_IMAGE is not a $IMAGES/frontend digest reference"
+}
+
+# Read NAME=value lines from stdin into MODE, APP_VERSION, BACKEND_IMAGE, FRONTEND_IMAGE. Every line must
+# be one of those names, once; anything else is refused before a value is used.
+parse_request() {
+  local line key n=0 seen=" "
+  MODE="" APP_VERSION="" BACKEND_IMAGE="" FRONTEND_IMAGE=""
+  while IFS= read -r line || [[ -n $line ]]; do
+    n=$((n + 1))
+    (( n <= 4 )) || die "the request has more than four lines"
+    [[ $line =~ ^(MODE|APP_VERSION|BACKEND_IMAGE|FRONTEND_IMAGE)=([A-Za-z0-9@:/._-]*)$ ]] \
+      || die "request line $n is not NAME=value for a known name"
+    key=${BASH_REMATCH[1]}
+    [[ $seen != *" $key "* ]] || die "the request names $key twice"
+    seen+="$key "
+    printf -v "$key" '%s' "${BASH_REMATCH[2]}"
+  done
+  case $MODE in
+    promote) check_images ;;
+    rollback)
+      [[ -z $APP_VERSION$BACKEND_IMAGE$FRONTEND_IMAGE ]] \
+        || die "a rollback names no images: it deploys the box's previous record" ;;
+    *) die "MODE must be promote or rollback" ;;
+  esac
+}
+
+# A rollback's images: the record the last deploy replaced, read by the checkout's own reader.
+read_previous() {
+  local record
+  record=$(RECORD=previous DEPLOY_PATH=$LIVE_DIR bash "$LIVE_DIR/scripts/deploy/read_record.sh") \
+    || die "no usable previous record in $LIVE_DIR to roll back to"
+  APP_VERSION=$(sed -n 's/^APP_VERSION=//p' <<<"$record")
+  BACKEND_IMAGE=$(sed -n 's/^BACKEND_IMAGE=//p' <<<"$record")
+  FRONTEND_IMAGE=$(sed -n 's/^FRONTEND_IMAGE=//p' <<<"$record")
+  check_images
+}
+
+# Root runs scripts from the live checkout, so nobody else may be able to change them: the tree and
+# its deploy scripts root-owned, and not writable by group or others.
+require_root_owned_tree() {
+  local path
+  for path in "$LIVE_DIR" "$LIVE_DIR/scripts" "$LIVE_DIR/scripts/deploy" "$LIVE_DIR"/scripts/deploy/*.sh; do
+    [[ -e $path && ! -L $path ]] || die "$path is missing or a link"
+    [[ "$(stat -c '%U' "$path")" == root ]] || die "$path is not owned by root"
+    (( (8#$(stat -c '%a' "$path") & 8#022) == 0 )) || die "$path is writable by group or others"
+  done
+}
+
+# Only a commit on main may be checked out and run as root.
+require_on_main() {
+  local status
+  status=$(curl -fsS --max-time 20 -H 'Accept: application/vnd.github+json' \
+    "https://api.github.com/repos/$REPO/compare/$APP_VERSION...main" | jq -r .status) \
+    || die "could not ask GitHub whether $APP_VERSION is on main"
+  [[ $status == ahead || $status == identical ]] || die "$APP_VERSION is not on $REPO main (compare: $status)"
+}
+
+# The same gate as staging's deploy (deploy.yml, "Health check"): /health/ready, the backend's
+# per-subsystem probe in the new container, then the frontend probe, which must print its verdict.
+health_gate() {
+  local i verdict
+  for i in $(seq 1 12); do
+    if curl -fsS --max-time 10 "$HEALTH_URL" >/dev/null; then log "backend ready"; break; fi
+    (( i < 12 )) || { log "backend did not become ready in time"; return 1; }
+    sleep 10
+  done
+  (cd "$LIVE_DIR" && scripts/deploy/compose.sh exec -T backend python -m app.health_probe </dev/null) || return 1
+  verdict=$(DEPLOY_PATH=$LIVE_DIR bash "$LIVE_DIR/scripts/deploy/frontend_probe.sh" </dev/null) \
+    || { printf '%s\n' "$verdict"; return 1; }
+  printf '%s\n' "$verdict"
+  grep -q '^frontend: ' <<<"$verdict" || { log "the frontend probe printed no verdict"; return 1; }
+}
+
+run_deploy() {
+  # Scrub the environment once: nothing from the caller reaches git, docker, compose or the scripts.
+  if [[ "${PROD_DEPLOY_CLEAN:-}" != 1 ]]; then
+    exec /usr/bin/env -i PROD_DEPLOY_CLEAN=1 PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 \
+      /bin/bash --noprofile --norc "$0" "$@"
+  fi
+  set -euo pipefail
+  umask 077
+
+  [[ $EUID -eq 0 ]] || die "must run as root (via sudo)"
+  (( $# == 0 )) || die "takes no arguments"
+
+  exec 9>"/run/lock/prod-deploy-$APP.lock"
+  flock --nonblock 9 || die "another $APP deploy is running" 3
+
+  [[ -d $REQ_DIR && ! -L $REQ_DIR && "$(stat -c '%U %a' "$REQ_DIR")" == "root 755" ]] \
+    || die "$REQ_DIR is not the root-owned 0755 directory it should be"
+  local request_file=$REQ_DIR/request request
+  [[ -f $request_file && ! -L $request_file ]] || die "the request file is missing, a link or not a regular file"
+  # Only deploy may write it: anyone else on this shared box able to write it could pick the digests.
+  [[ "$(stat -c '%U %a %h' "$request_file")" == "deploy 600 1" ]] \
+    || die "the request file must be owned by deploy, mode 0600, with one link"
+  # Read with deploy's privileges only, so a link to a root-only file reads nothing.
+  request=$(setpriv --reuid=deploy --regid=deploy --clear-groups --reset-env -- head -c 1024 -- "$request_file") \
+    || die "cannot read the request file"
+  # Used once: emptied now (owner and mode kept), so it can never be replayed.
+  : >"$request_file"
+  require_root_owned_tree
+  parse_request <<<"$request"
+  # A promote's commit must be on main. A rollback's was, when it was deployed: it comes from the
+  # box's own record, so it needs no answer from GitHub (whose limit the box shares) in an incident.
+  if [[ $MODE == promote ]]; then require_on_main; else read_previous; fi
+
+  local registry_user registry_token
+  IFS= read -r -t 15 registry_user || true
+  IFS= read -r -t 15 registry_token || true
+  [[ ${registry_user:-} =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$ ]] || die "stdin line 1 must be a GitHub user name"
+  [[ ${registry_token:-} =~ ^[A-Za-z0-9_.-]{20,512}$ ]] || die "stdin line 2 must be a registry token"
+
+  log "$MODE: deploying $APP_VERSION"
+  env -i PATH="$PATH" HOME=/root LANG=C.UTF-8 DEPLOY_PATH="$LIVE_DIR" APP_VERSION="$APP_VERSION" \
+    BACKEND_IMAGE="$BACKEND_IMAGE" FRONTEND_IMAGE="$FRONTEND_IMAGE" \
+    REGISTRY_USER="$registry_user" REGISTRY_TOKEN="$registry_token" \
+    bash "$LIVE_DIR/scripts/deploy/deploy_images.sh" </dev/null 9>&-
+  unset registry_token
+
+  # The lock's descriptor stays with this process; no container or probe inherits it.
+  if ! health_gate 9>&-; then
+    # What a failed gate looks like from inside, without a login: container state and an
+    # exception-class histogram, never raw log lines.
+    DEPLOY_PATH=$LIVE_DIR bash "$LIVE_DIR/scripts/deploy/backend_state.sh" </dev/null || true
+    die "the health gate failed; production runs $APP_VERSION unchecked (one rollback returns to the previous record)" 4
+  fi
+  log "$MODE: $APP_VERSION deployed and healthy"
+}
+
+# Sourced by the tests for its checks; run as a command, it deploys.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  run_deploy "$@"
+fi
