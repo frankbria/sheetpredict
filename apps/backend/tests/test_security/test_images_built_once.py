@@ -30,6 +30,8 @@ BUILD_SCRIPT = REPO_ROOT / "scripts/ci/build_images.sh"
 DEPLOY_SCRIPT = REPO_ROOT / "scripts/deploy/deploy_images.sh"
 DEPLOY_WORKFLOW = REPO_ROOT / ".github/workflows/deploy.yml"
 CI_WORKFLOW = REPO_ROOT / ".github/workflows/ci.yml"
+# Promotes staging's digests to production (#833); builds nothing either.
+PRODUCTION_WORKFLOW = REPO_ROOT / ".github/workflows/deploy-production.yml"
 BOX_WORKFLOWS = [
     DEPLOY_WORKFLOW,
     REPO_ROOT / ".github/workflows/staging-health.yml",
@@ -107,7 +109,11 @@ def test_no_service_is_built_on_the_box():
 
 
 def test_no_workflow_or_deploy_script_asks_compose_to_build():
-    paths = [*BOX_WORKFLOWS, *sorted((REPO_ROOT / "scripts/deploy").glob("*.sh"))]
+    paths = [
+        *BOX_WORKFLOWS,
+        PRODUCTION_WORKFLOW,
+        *sorted((REPO_ROOT / "scripts/deploy").glob("*.sh")),
+    ]
     building = [
         path.name
         for path in paths
@@ -120,7 +126,11 @@ def test_every_compose_call_on_a_box_goes_through_the_wrapper():
     """A bare `docker compose -f docker-compose.deploy.yml` has no ENVIRONMENT and no
     image, and fails on the file's guards. One caller, so the next step copies a
     working one."""
-    paths = [*BOX_WORKFLOWS, *sorted((REPO_ROOT / "scripts/deploy").glob("*.sh"))]
+    paths = [
+        *BOX_WORKFLOWS,
+        PRODUCTION_WORKFLOW,
+        *sorted((REPO_ROOT / "scripts/deploy").glob("*.sh")),
+    ]
     bare = [
         path.name
         for path in paths
@@ -720,6 +730,71 @@ def test_a_deploy_that_cannot_tell_the_rollback_removes_nothing(tmp_path, record
     assert run.returncode == 0, run.stderr
     assert _removed(box) == []
     assert _reported_removed(run) == []
+
+
+# ── the record a deploy replaces is the rollback (#833) ──────────────────────
+
+
+def test_a_deploy_keeps_the_record_it_replaces_as_the_rollback(tmp_path):
+    box = stand_in_box(tmp_path)
+    (box / ".deploy-images.env").write_text(ROLLBACK_RECORD)
+
+    run = _deploy(box)
+
+    assert run.returncode == 0, run.stderr
+    assert (box / ".deploy-images.previous.env").read_text() == ROLLBACK_RECORD
+    assert not (box / ".deploy-images.previous.env.new").exists()
+
+
+def test_deploying_the_rollback_makes_the_replaced_record_the_next_rollback(tmp_path):
+    """A rollback is a deploy of the previous record; running it again goes forward."""
+    box = stand_in_box(tmp_path)
+    current = (
+        f"APP_VERSION={COMMIT}\nBACKEND_IMAGE={BACKEND}\nFRONTEND_IMAGE={FRONTEND}\n"
+    )
+    (box / ".deploy-images.env").write_text(current)
+    (box / ".deploy-images.previous.env").write_text(ROLLBACK_RECORD)
+
+    run = _deploy(
+        box,
+        APP_VERSION="previous",
+        BACKEND_IMAGE=ROLLBACK_BACKEND,
+        FRONTEND_IMAGE=ROLLBACK_FRONTEND,
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert (box / ".deploy-images.env").read_text() == ROLLBACK_RECORD
+    assert (box / ".deploy-images.previous.env").read_text() == current
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        "",
+        f"APP_VERSION={COMMIT}\nBACKEND_IMAGE={BACKEND}\nFRONTEND_IMAGE={FRONTEND}\n",
+    ],
+    ids=["first deploy", "the same images again"],
+)
+def test_a_deploy_with_no_other_record_keeps_the_rollback_it_had(tmp_path, record):
+    box = stand_in_box(tmp_path)
+    if record:
+        (box / ".deploy-images.env").write_text(record)
+    (box / ".deploy-images.previous.env").write_text(ROLLBACK_RECORD)
+
+    run = _deploy(box)
+
+    assert run.returncode == 0, run.stderr
+    assert (box / ".deploy-images.previous.env").read_text() == ROLLBACK_RECORD
+
+
+def test_a_failed_start_leaves_the_rollback_as_it_was(tmp_path):
+    box = stand_in_box(tmp_path)
+    (box / ".deploy-images.env").write_text(ROLLBACK_RECORD)
+
+    run = _deploy(box, 'case " $* " in *" up "*) exit 1;; esac\n')
+
+    assert run.returncode != 0
+    assert not (box / ".deploy-images.previous.env").exists()
 
 
 def test_an_image_docker_will_not_remove_does_not_fail_the_deploy(tmp_path):
