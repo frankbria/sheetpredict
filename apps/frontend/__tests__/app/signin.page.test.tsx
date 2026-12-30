@@ -115,3 +115,33 @@ describe('SignInPage sign-in errors', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });
+
+// Production runs Google only (its server has no GitHub pair); the page reads that per
+// request, as auth.ts does when it registers the providers.
+describe('SignInPage providers', () => {
+  beforeEach(() => {
+    sessionStatus = 'unauthenticated';
+    search = new URLSearchParams();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('offers GitHub where the server has it (development and test)', () => {
+    render(<SignInPage />);
+    expect(screen.getByRole('button', { name: /Continue with GitHub/i })).toBeInTheDocument();
+  });
+
+  it('offers Google alone where the server has no GitHub pair', () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'production',
+      GITHUB_ID: '',
+      GITHUB_SECRET: '',
+    });
+    render(<SignInPage />);
+    expect(screen.getByRole('button', { name: /Continue with Google/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Continue with GitHub/i })).toBeNull();
+  });
+});

@@ -1,5 +1,6 @@
 import {
   missingAuthEnv,
+  githubSignInEnabled,
   assertAuthConfig,
   assertDatabaseConfig,
   databaseNameFromUri,
@@ -35,22 +36,55 @@ describe('missingAuthEnv', () => {
     expect(missingAuthEnv(dummy, 'production')).toEqual([]);
   });
 
-  it('lists every missing or blank var in production', () => {
+  it('lists every missing or blank required var in production', () => {
     expect(missingAuthEnv({}, 'production')).toEqual([
       'NEXTAUTH_SECRET',
       'NEXTAUTH_URL',
       'GOOGLE_CLIENT_ID',
       'GOOGLE_CLIENT_SECRET',
-      'GITHUB_ID',
-      'GITHUB_SECRET',
     ]);
+    expect(missingAuthEnv({ ...FULL, GOOGLE_CLIENT_SECRET: '   ' }, 'production')).toEqual([
+      'GOOGLE_CLIENT_SECRET',
+    ]);
+  });
+
+  // Production runs Google only: a blank GitHub pair once made every page answer 500.
+  it('accepts a production with no GitHub sign-in at all', () => {
+    const googleOnly: Record<string, string> = { ...FULL };
+    delete googleOnly.GITHUB_ID;
+    delete googleOnly.GITHUB_SECRET;
+    expect(missingAuthEnv(googleOnly, 'production')).toEqual([]);
+    expect(missingAuthEnv({ ...googleOnly, GITHUB_ID: '', GITHUB_SECRET: ' ' }, 'production')).toEqual([]);
+  });
+
+  it('names the missing half when only one of the GitHub pair is set', () => {
     expect(missingAuthEnv({ ...FULL, GITHUB_SECRET: '   ' }, 'production')).toEqual([
       'GITHUB_SECRET',
     ]);
+    expect(missingAuthEnv({ ...FULL, GITHUB_ID: '' }, 'production')).toEqual(['GITHUB_ID']);
+  });
+});
+
+describe('githubSignInEnabled', () => {
+  it('is on outside production, where the dummy fallbacks stand in', () => {
+    expect(githubSignInEnabled({}, 'development')).toBe(true);
+    expect(githubSignInEnabled({}, 'test')).toBe(true);
+  });
+
+  it('is on in production only when both halves are set', () => {
+    expect(githubSignInEnabled(FULL, 'production')).toBe(true);
+    expect(githubSignInEnabled({ ...FULL, GITHUB_ID: '', GITHUB_SECRET: '' }, 'production')).toBe(false);
+    expect(githubSignInEnabled({ ...FULL, GITHUB_SECRET: ' ' }, 'production')).toBe(false);
   });
 });
 
 describe('assertAuthConfig', () => {
+  it('does not throw for a Google-only production', () => {
+    expect(() =>
+      assertAuthConfig({ ...FULL, GITHUB_ID: '', GITHUB_SECRET: '' }, 'production'),
+    ).not.toThrow();
+  });
+
   it('does not throw when nothing is missing', () => {
     expect(() => assertAuthConfig(FULL, 'production')).not.toThrow();
     expect(() => assertAuthConfig({}, 'development')).not.toThrow();

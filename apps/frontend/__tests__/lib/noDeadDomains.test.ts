@@ -14,7 +14,7 @@ const ROOT = join(__dirname, '..', '..')
 
 // The development/test-only credentials provider and its sign-in form default to
 // the e2e user's address. auth.ts registers that provider only outside production.
-const FIXTURE_SITES = ['auth.ts', 'app/auth/signin/page.tsx']
+const FIXTURE_SITES = ['auth.ts', 'app/auth/signin/SignInForm.tsx']
 
 const files = globSync('{app,lib,components,hooks}/**/*.{ts,tsx}', {
   cwd: ROOT,
