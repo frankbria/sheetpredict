@@ -1313,7 +1313,9 @@ class TestATableLargerThanOneRun:
             _collection(),
             _answers_then_hangs(6, asked),
             apply=True,
-            budget_seconds=0.3,
+            # Room for the walk to wrap round on a slow runner: at 0.3 s a CI run once
+            # stopped before asking 0..4. The hung reads wait out the budget either way.
+            budget_seconds=1.0,
             resume=resume,
         )
 
