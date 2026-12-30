@@ -45,7 +45,7 @@ jobs:
         # the comment. Must exceed the --max-turns budget (60 turns ~= 8.6 min) so it
         # is the backstop, not the primary limit.
         timeout-minutes: 9
-        uses: anthropics/claude-code-action@f431adaf77e0fecf918431e75a2b5b45b85af002 # v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         with:
           # Auth for Claude itself (OAuth token from https://console.anthropic.com)
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
