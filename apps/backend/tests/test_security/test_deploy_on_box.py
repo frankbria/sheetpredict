@@ -22,6 +22,7 @@ WORKFLOWS = [
     REPO_ROOT / ".github" / "workflows" / "deploy.yml",
     REPO_ROOT / ".github" / "workflows" / "staging-health.yml",
     REPO_ROOT / ".github" / "workflows" / "subscription-reconcile.yml",
+    REPO_ROOT / ".github" / "workflows" / "deploy-production.yml",
 ]
 
 # The far side: skip ssh's own options and the destination, then hand the one command
@@ -148,12 +149,13 @@ def test_inline_bodies_are_quoted_heredocs():
             assert opener.startswith("'"), (
                 f"{workflow.name}: heredoc {opener} is not quoted"
             )
-    # The inline bodies this guards: the deploy's health gate, the hourly probe, and the
+    # The inline bodies this guards: both deploys' health gates, the hourly probe, and the
     # daily subscription reconciliation (#606). The deploy itself is a repo script (#831).
     assert {name: len(found) for name, found in openers.items()} == {
         "deploy.yml": 1,
         "staging-health.yml": 1,
         "subscription-reconcile.yml": 1,
+        "deploy-production.yml": 1,
     }
 
 

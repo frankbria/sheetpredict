@@ -77,6 +77,16 @@ rollback_frontend=$(recorded FRONTEND_IMAGE)
 # Recorded only now, so the file never names an image that failed to start. Written
 # beside the target and renamed, so a reader never sees half of it.
 umask 077
+# The record this deploy replaces is kept as the rollback (#833):
+# `deploy-production.yml` with mode `rollback` reads it with read_record.sh and deploys
+# it through this script, which makes the rolled-back-from record the next rollback.
+# Kept only when it names other images: a re-deploy of the same digests keeps the
+# rollback it had.
+if [ -n "$rollback_backend" ] && [ -n "$rollback_frontend" ] \
+  && [ "$rollback_backend $rollback_frontend" != "$BACKEND_IMAGE $FRONTEND_IMAGE" ]; then
+  cp .deploy-images.env .deploy-images.previous.env.new
+  mv .deploy-images.previous.env.new .deploy-images.previous.env
+fi
 printf 'APP_VERSION=%s\nBACKEND_IMAGE=%s\nFRONTEND_IMAGE=%s\n' "$APP_VERSION" "$BACKEND_IMAGE" "$FRONTEND_IMAGE" > .deploy-images.env.new
 mv .deploy-images.env.new .deploy-images.env
 compose ps
