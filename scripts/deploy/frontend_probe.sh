@@ -25,8 +25,19 @@ answer=$(scripts/deploy/compose.sh exec -T frontend curl -sS -m 30 -w '\n%{http_
 code=${answer##*$'\n'}
 body=${answer%$'\n'*}
 
+# Every page renders through auth.ts and the root layout, which the readiness route never
+# imports: a missing auth setting once made every page answer 500 while the route said
+# healthy (#1333). So one anonymous page is asked too. /legal/ is public by construction
+# (apps/frontend/CLAUDE.md), and only its status code is used.
+page_code=$(scripts/deploy/compose.sh exec -T frontend curl -sS -m 30 -o /dev/null -w '%{http_code}' http://localhost:3000/legal/terms 2>/dev/null </dev/null) || page_code=none
+pages_fail() {
+  echo "frontend: unhealthy (the public pages answered ${page_code:-nothing}, not 200)"
+  exit 1
+}
+
 # An image built before the route existed: nothing to ask yet, and not a failure.
 if [ "$code" = 404 ]; then
+  [ "$page_code" = 200 ] || pages_fail
   echo "frontend: skipped (this image has no readiness route)"
   exit 0
 fi
@@ -34,7 +45,10 @@ fi
 # Only the route's own report is repeated; anything else is named, not printed, and
 # is a failure whatever the status code says.
 case "$body" in
-  '{"status":'*) echo "frontend: $body" ;;
+  '{"status":'*) ;;
   *) echo "frontend: unhealthy (the readiness route answered $code with no report)"; exit 1 ;;
 esac
+# A failing readiness report says more than the page's status, so it wins.
+if [ "$code" = 200 ] && [ "$page_code" != 200 ]; then pages_fail; fi
+echo "frontend: $body"
 [ "$code" = 200 ]

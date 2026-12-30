@@ -309,9 +309,15 @@ def test_frontend_probe_reaches_the_box_through_the_wrapper_in_both_workflows():
         assert not re.search(r"frontend_probe\.sh[^\n]*\|", run), wf.name
 
 
-def _answering(body: str, code: int) -> str:
-    """A `docker compose … exec -T frontend curl -w '\\n%{http_code}' …` that answers."""
-    return f"printf '%s\\n%s' '{body}' '{code}'\n"
+def _answering(body: str, code: int, page: int | str = 200) -> str:
+    """A `docker compose … exec -T frontend curl …` that answers: the readiness route
+    with ``body`` and ``code``, and the public page (`/legal/terms`) with status ``page``."""
+    return (
+        'case "$*" in\n'
+        f"  *legal/terms*) printf '%s' '{page}' ;;\n"
+        f"  *) printf '%s\\n%s' '{body}' '{code}' ;;\n"
+        "esac\n"
+    )
 
 
 HEALTHY = '{"status":"healthy","checks":{"mongo":"healthy","api_token":"healthy"}}'
@@ -326,6 +332,26 @@ def test_frontend_probe_passes_the_routes_verdict_through():
     assert (healthy.returncode, healthy.stdout.strip()) == (0, f"frontend: {HEALTHY}")
 
     stale = _frontend_probe(_answering(STALE, 503))
+    assert stale.returncode == 1
+    assert "MongoServerError AuthenticationFailed" in stale.stdout
+
+
+def test_frontend_probe_fails_when_the_pages_do_not_render():
+    """#1333: every page answered 500 (auth.ts refused to load) while the readiness
+    route, which never imports it, said healthy, and the deploy gate passed."""
+    broken = _frontend_probe(_answering(HEALTHY, 200, page=500))
+    assert broken.returncode == 1
+    assert broken.stdout.strip() == "frontend: unhealthy (the public pages answered 500, not 200)"
+
+    older = _frontend_probe(
+        _answering("<html>404: This page could not be found</html>", 404, page=500)
+    )
+    assert older.returncode == 1
+    assert "public pages answered 500" in older.stdout
+
+
+def test_frontend_probe_keeps_the_readiness_report_when_both_fail():
+    stale = _frontend_probe(_answering(STALE, 503, page=500))
     assert stale.returncode == 1
     assert "MongoServerError AuthenticationFailed" in stale.stdout
 

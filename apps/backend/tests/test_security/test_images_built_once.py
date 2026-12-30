@@ -175,7 +175,11 @@ def test_a_scheduled_job_fails_on_a_box_without_the_wrapper(tmp_path, workflow):
     assert _calls(box) == []
 
 
-ANSWERING = "printf '%s\\n%s' '{\"status\":\"healthy\"}' 200\n"
+# The readiness route answers healthy and the public page (frontend_probe.sh, #1333) 200.
+ANSWERING = (
+    'case "$*" in *legal/terms*) printf 200 ;; '
+    "*) printf '%s\\n%s' '{\"status\":\"healthy\"}' 200 ;; esac\n"
+)
 
 
 @pytest.mark.parametrize("script", ["backend_state.sh", "frontend_probe.sh"])
