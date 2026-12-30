@@ -439,7 +439,7 @@ files too.
 GitHub disables every scheduled workflow after 60 days without activity in the
 repository, and says so only on the Actions tab: no run, no red run, no alert issue.
 These run on a schedule: `staging-health.yml`, `subscription-reconcile.yml`,
-`academic-recheck.yml`, `backup-verify.yml`, `review-bots-health.yml`, `e2e-tests.yml`. No workflow checks for this, because a check would be a
+`academic-recheck.yml`, `backup-verify.yml`, `production-jobs.yml`, `review-bots-health.yml`, `e2e-tests.yml`. No workflow checks for this, because a check would be a
 schedule too and stop with the rest. After a quiet spell (no commits for weeks):
 
 ```bash

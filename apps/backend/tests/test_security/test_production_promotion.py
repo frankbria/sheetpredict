@@ -340,7 +340,9 @@ def test_the_wrapper_fixes_where_and_what_it_deploys():
         assert fixed in text
     # Only a merged commit's scripts run as root.
     assert "compare/$APP_VERSION...main" in text
-    assert text.index("then require_on_main;") < text.index('deploy_images.sh" </dev/null')
+    assert text.index("then require_on_main;") < text.index(
+        'deploy_images.sh" </dev/null'
+    )
     # Nothing from the caller's environment survives into the deploy.
     assert "exec /usr/bin/env -i PROD_DEPLOY_CLEAN=1" in text
     assert "(( $# == 0 )) || die" in text
@@ -454,3 +456,164 @@ def test_only_a_promote_asks_github_and_the_tree_is_checked_first():
     # Nothing the deploy starts inherits the lock's descriptor.
     assert 'deploy_images.sh" </dev/null 9>&-' in run
     assert "health_gate 9>&-" in run
+
+
+# ── MODE=job: the app's own daily jobs, from an exact list ───────────────────
+
+
+@pytest.mark.parametrize("job", ["reconcile", "academic-recheck", "backup-check"])
+def test_the_wrapper_accepts_each_listed_job(job):
+    result = _parse(f"MODE=job\nJOB={job}\n")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "job|||\n"
+
+
+@pytest.mark.parametrize(
+    ("request_text", "reason"),
+    [
+        ("MODE=job\nJOB=reconcile-all\n", "JOB must be one of"),
+        ("MODE=job\nJOB=deploy\n", "JOB must be one of"),
+        ("MODE=job\n", "JOB must be one of"),
+        ("MODE=job\nJOB=reconcile;id\n", "not NAME=value"),
+        ("MODE=job\nJOB=reconcile\nAPP_VERSION=" + COMMIT + "\n", "names no images"),
+        (
+            PROMOTE.replace(f"FRONTEND_IMAGE={FRONTEND}\n", "JOB=reconcile\n"),
+            "only MODE=job",
+        ),
+        ("MODE=rollback\nJOB=backup-check\n", "only MODE=job"),
+    ],
+)
+def test_the_wrapper_refuses_a_job_off_its_list(request_text, reason):
+    result = _parse(request_text)
+
+    assert result.returncode == 1
+    assert "REFUSED" in result.stderr and reason in result.stderr
+
+
+def _job(
+    tmp_path: Path, job: str, fail: dict[str, int] | None = None, stat: str = "root 600"
+) -> tuple[subprocess.CompletedProcess, list[str]]:
+    """Run one job against a stand-in live tree whose compose.sh logs each module it is asked
+    to run and exits with the status `fail` gives that module (0 otherwise)."""
+    deploy = tmp_path / "live" / "scripts" / "deploy"
+    ops = tmp_path / "live" / "scripts" / "ops"
+    deploy.mkdir(parents=True)
+    ops.mkdir()
+    log = tmp_path / "calls.log"
+    cases = "".join(f'  *"{m}"*) exit {s} ;;\n' for m, s in (fail or {}).items())
+    compose = deploy / "compose.sh"
+    compose.write_text(
+        f'#!/bin/bash\necho "$*" >> "{log}"\necho "ran: ${{*: -2}}"\n'
+        f'case "$*" in\n{cases}esac\nexit 0\n'
+    )
+    compose.chmod(0o755)
+    (ops / "verify-backup-config.sh").write_text(
+        f'echo "atlas: $ATLAS_PUBLIC_KEY $ATLAS_GROUP_ID $ATLAS_CLUSTER_NAME ${{#ATLAS_PRIVATE_KEY}}" >> "{log}"\n'
+        "exit ${VERIFY_EXIT:-0}\n"
+    )
+    env_file = tmp_path / "atlas.env"
+    env_file.write_text(
+        "ATLAS_PUBLIC_KEY=pub\nATLAS_PRIVATE_KEY=secret-value\nATLAS_GROUP_ID=grp\n"
+        "ATLAS_CLUSTER_NAME=cl\nPATH=/evil\n"
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "stat").write_text(f'#!/bin/bash\necho "{stat}"\n')
+    (bin_dir / "stat").chmod(0o755)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'source "{WRAPPER}"; set -euo pipefail; LIVE_DIR="{tmp_path}/live"; '
+            f'ATLAS_ENV="{env_file}"; JOB={job}; run_job',
+        ],
+        env={"PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    return result, log.read_text().splitlines() if log.exists() else []
+
+
+def test_reconcile_runs_between_two_counts(tmp_path):
+    result, calls = _job(tmp_path, "reconcile")
+
+    assert result.returncode == 0, result.stderr
+    modules = [call.split("2>/dev/null sh ", 1)[1] for call in calls]
+    assert modules == [
+        "app.billing.subscription_counts before",
+        "app.billing.reconcile_subscriptions --apply",
+        "app.billing.subscription_counts after",
+    ]
+    # The container's stderr stays on the box; the module runs in the backend service.
+    assert calls[0].startswith(
+        'exec -T backend sh -c exec python -m "$@" 2>/dev/null sh '
+    )
+    assert result.stdout.endswith("[prod-deploy] job reconcile exited 0\n")
+
+
+def test_reconcile_status_passes_through_with_its_job_line(tmp_path):
+    result, calls = _job(tmp_path, "reconcile", {"reconcile_subscriptions": 5})
+
+    assert result.returncode == 5
+    assert len(calls) == 3
+    assert "[prod-deploy] job reconcile exited 5" in result.stdout
+
+
+def test_without_the_first_count_nothing_is_applied(tmp_path):
+    result, calls = _job(tmp_path, "reconcile", {"counts before": 3})
+
+    assert result.returncode == 3
+    assert calls == [calls[0]] and "before" in calls[0]
+    assert "[prod-deploy] job reconcile exited 3" in result.stdout
+
+
+def test_a_failed_second_count_fails_a_clean_reconcile(tmp_path):
+    result, _ = _job(tmp_path, "reconcile", {"counts after": 3})
+
+    assert result.returncode == 3
+
+
+def test_the_academic_recheck_runs_with_apply(tmp_path):
+    result, calls = _job(tmp_path, "academic-recheck", {"academic_recheck": 1})
+
+    assert result.returncode == 1
+    assert [call.split("2>/dev/null sh ", 1)[1] for call in calls] == [
+        "app.billing.academic_recheck --apply"
+    ]
+    assert "[prod-deploy] job academic-recheck exited 1" in result.stdout
+
+
+def test_the_backup_check_reads_only_its_four_names_from_the_root_only_file(tmp_path):
+    result, calls = _job(tmp_path, "backup-check")
+
+    assert result.returncode == 0, result.stderr
+    # The four values reach the check (the secret only by length here); PATH= does not.
+    assert calls == ["atlas: pub grp cl 12"]
+    assert "secret-value" not in result.stdout + result.stderr
+    assert "[prod-deploy] job backup-check exited 0" in result.stdout
+
+
+@pytest.mark.parametrize("stat", ["frank 600", "root 644"])
+def test_the_backup_check_refuses_a_key_file_others_can_read_or_write(tmp_path, stat):
+    result, calls = _job(tmp_path, "backup-check", stat=stat)
+
+    assert result.returncode == 2
+    assert calls == []
+    assert "missing settings:" in result.stdout
+
+
+def test_a_job_deploys_nothing_and_reads_no_registry_token():
+    run = WRAPPER.read_text()
+    run = run[run.index("run_deploy() {") :]
+    job = run.index("if [[ $MODE == job ]]; then")
+
+    assert run.index("parse_request <<<") < job
+    assert (
+        job
+        < run.index("then require_on_main;")
+        < run.index("read -r -t 15 registry_user")
+    )
+    assert "run_job 9>&-" in run
