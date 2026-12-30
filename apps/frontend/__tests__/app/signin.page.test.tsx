@@ -56,6 +56,20 @@ describe('SignInPage open-redirect guard (issue #271)', () => {
   });
 });
 
+// the sign-up page is no longer where NextAuth drops a first sign-in, so the
+// sign-in page links it (the route-reachability guard needs a link too).
+describe('SignInPage sign-up link', () => {
+  beforeEach(() => {
+    sessionStatus = 'unauthenticated';
+    search = new URLSearchParams();
+  });
+
+  it('links the create-account page', () => {
+    render(<SignInPage />);
+    expect(screen.getByRole('link', { name: /create an account/i })).toHaveAttribute('href', '/auth/new-user');
+  });
+});
+
 describe('SignInPage legal notice (issue #473 AC5)', () => {
   beforeEach(() => {
     push.mockReset();

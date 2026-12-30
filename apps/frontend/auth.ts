@@ -201,7 +201,10 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
   pages: {
     signIn: '/auth/signin',
     signOut: '/auth/signout',
-    newUser: '/auth/new-user', // New users will be directed here after signing in
+    // A first sign-in lands on the dashboard, which sends a new user into onboarding
+    // (useOnboardingRedirect). Never a page under /auth/: /auth/new-user is the
+    // sign-up form, and landing there signed in read as "sign up again".
+    newUser: '/dashboard',
     error: '/auth/error',
   },
 })
