@@ -623,8 +623,8 @@ account, so signup is gated by an email allowlist (#261) while `SIGNUP_MODE=invi
   the frontend and backend services.
 - The **NextAuth `signIn` callback** (`apps/frontend/auth.ts`) is the primary
   gate: a non-listed email never gets a session and lands on the
-  **"Invite Required"** page (`/auth/error?error=AccessDenied`) with a
-  *Request access* button.
+  **"Opening soon"** page (`/auth/error?error=AccessDenied`), which says sign-up
+  opens soon and offers a *Get notified when we open* link.
 - The **backend** (`apps/backend/app/auth/nextauth_auth.py`) mirrors the check on
   the API token's `email` claim and returns **403** for a non-listed email. It reads
   the list per request, so a revocation takes effect within the token TTL (1 hour).
@@ -651,8 +651,8 @@ token stops working at the backend within the token TTL.
 > keys: revoke them (`DELETE /api/v1/production/api-keys/{key_id}`, as that user)
 > or erase the account's data, which deletes its API keys.
 
-**Optional:** `NEXT_PUBLIC_INVITE_REQUEST_URL` sets the *Request access* link
-(a mailto by default).
+**Optional:** `NEXT_PUBLIC_INVITE_REQUEST_URL` sets the *Get notified when we open*
+link (a mailto to the support address by default).
 
 ---
 
