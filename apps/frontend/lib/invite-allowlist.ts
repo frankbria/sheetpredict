@@ -60,7 +60,7 @@ export function signupMode(env: SignupEnv = process.env): SignupMode {
 export function signupModeWarning(env: SignupEnv = process.env): string | null {
   if (env.NODE_ENV !== 'production') return null;
   if (signupMode(env) === 'open') {
-    return '[auth] Signup mode: OPEN — any Google/GitHub account may sign up (SIGNUP_MODE=open)';
+    return '[auth] Signup mode: OPEN — any Google, GitHub or Microsoft account may sign up (SIGNUP_MODE=open)';
   }
   if (parseAllowlist(env.INVITE_ALLOWLIST).size === 0) {
     return '[auth] Signup mode: invite, and INVITE_ALLOWLIST is empty: nobody can sign in';
@@ -86,4 +86,25 @@ export function isSignInAllowed(
   if (signupMode(env) === 'open') return true;
   if (provider === 'credentials' || !email) return false;
   return parseAllowlist(env.INVITE_ALLOWLIST).has(email.trim().toLowerCase());
+}
+
+/** Where a sign-in that brought no email address is sent: the sign-in page explains it. */
+export const NO_EMAIL_SIGN_IN = '/auth/signin?error=NoEmail';
+
+/**
+ * The `signIn` callback's answer: refuse a sign-in that brought no email address,
+ * then apply the signup gate.
+ *
+ * An account needs an address (the invite and admin lists, receipts and job emails
+ * all go by it), and Microsoft leaves the address out of the token when its domain
+ * is not verified (#1300). Even open mode must not create an account without one.
+ * The redirect, not `false`, so the person is told why, not shown "Opening soon".
+ */
+export function signInDecision(
+  provider: string | null | undefined,
+  email: string | null | undefined,
+  env: SignupEnv = process.env,
+): boolean | string {
+  if (!email?.trim()) return NO_EMAIL_SIGN_IN;
+  return isSignInAllowed(provider, email, env);
 }

@@ -31,12 +31,13 @@ describe('SignUpPage', () => {
     );
   });
 
-  it('offers both OAuth providers, Google first', () => {
+  it('offers every OAuth provider, Google first', () => {
     render(<SignUpPage />);
     const providers = screen.getAllByRole('button').map((button) => button.textContent);
     expect(providers).toEqual([
       expect.stringMatching(/Sign up with Google$/),
       expect.stringMatching(/Sign up with GitHub$/),
+      expect.stringMatching(/Sign up with Microsoft$/),
     ]);
   });
 
@@ -48,6 +49,8 @@ describe('SignUpPage', () => {
       NODE_ENV: 'production',
       GITHUB_ID: '',
       GITHUB_SECRET: '',
+      MICROSOFT_CLIENT_ID: '',
+      MICROSOFT_CLIENT_SECRET: '',
     });
     render(<SignUpPage />);
     const providers = screen.getAllByRole('button').map((button) => button.textContent);
@@ -63,6 +66,17 @@ describe('SignUpPage', () => {
     });
     render(<SignUpPage />);
     expect(screen.getByRole('button', { name: /Sign up with GitHub/i })).toBeInTheDocument();
+  });
+
+  it('offers Microsoft in production where the server has the pair', () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'production',
+      MICROSOFT_CLIENT_ID: 'id',
+      MICROSOFT_CLIENT_SECRET: 'secret',
+    });
+    render(<SignUpPage />);
+    expect(screen.getByRole('button', { name: /Sign up with Microsoft/i })).toBeInTheDocument();
   });
 
   // #770 AC4: the page used to be two buttons under "Create an Account", with

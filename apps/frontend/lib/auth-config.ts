@@ -30,6 +30,15 @@ export const REQUIRED_PROD_AUTH_ENV = [
  */
 export const GITHUB_AUTH_ENV = ['GITHUB_ID', 'GITHUB_SECRET'] as const;
 
+/**
+ * Microsoft (Entra ID) sign-in is optional in the same way: offered only when both
+ * halves of the app registration's client id and secret are set (#1300).
+ */
+export const MICROSOFT_AUTH_ENV = ['MICROSOFT_CLIENT_ID', 'MICROSOFT_CLIENT_SECRET'] as const;
+
+/** The optional provider pairs, each checked for a missing half. */
+const OPTIONAL_PROVIDER_PAIRS = [GITHUB_AUTH_ENV, MICROSOFT_AUTH_ENV] as const;
+
 function isSet(env: Record<string, string | undefined>, name: string): boolean {
   return Boolean(env[name]?.trim());
 }
@@ -48,11 +57,25 @@ export function githubSignInEnabled(
 }
 
 /**
+ * Whether this deployment offers Microsoft sign-in. Always in development and test,
+ * where the dummy fallbacks in `auth.ts` stand in; in production only when both
+ * MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET are set.
+ */
+export function microsoftSignInEnabled(
+  env: Record<string, string | undefined> = process.env,
+  nodeEnv: string | undefined = process.env.NODE_ENV,
+): boolean {
+  if (nodeEnv !== 'production') return true;
+  return MICROSOFT_AUTH_ENV.every((k) => isSet(env, k));
+}
+
+/**
  * Names of required auth env vars that are missing or blank.
  *
  * Returns `[]` outside production (guard disabled for dev/test). In production,
- * a var counts as present when it is a non-empty, non-whitespace string. The
- * GitHub pair is reported only when exactly one half of it is set.
+ * a var counts as present when it is a non-empty, non-whitespace string. An
+ * optional provider's pair (GitHub, Microsoft) is reported only when exactly one
+ * half of it is set.
  */
 export function missingAuthEnv(
   env: Record<string, string | undefined>,
@@ -60,8 +83,10 @@ export function missingAuthEnv(
 ): string[] {
   if (nodeEnv !== 'production') return [];
   const missing: string[] = REQUIRED_PROD_AUTH_ENV.filter((k) => !isSet(env, k));
-  const githubHalves = GITHUB_AUTH_ENV.filter((k) => isSet(env, k)).length;
-  if (githubHalves === 1) missing.push(...GITHUB_AUTH_ENV.filter((k) => !isSet(env, k)));
+  for (const pair of OPTIONAL_PROVIDER_PAIRS) {
+    const unset = pair.filter((k) => !isSet(env, k));
+    if (unset.length === 1) missing.push(...unset);
+  }
   return missing;
 }
 

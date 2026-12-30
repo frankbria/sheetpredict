@@ -1,6 +1,7 @@
 import {
   missingAuthEnv,
   githubSignInEnabled,
+  microsoftSignInEnabled,
   assertAuthConfig,
   assertDatabaseConfig,
   databaseNameFromUri,
@@ -62,6 +63,40 @@ describe('missingAuthEnv', () => {
       'GITHUB_SECRET',
     ]);
     expect(missingAuthEnv({ ...FULL, GITHUB_ID: '' }, 'production')).toEqual(['GITHUB_ID']);
+  });
+});
+
+// Microsoft (#1300) is optional in the same way: off in production until both halves are set.
+describe('the Microsoft pair', () => {
+  const WITH_MICROSOFT = { ...FULL, MICROSOFT_CLIENT_ID: 'mid', MICROSOFT_CLIENT_SECRET: 'msec' };
+
+  it('accepts a production with no Microsoft sign-in, or with both halves', () => {
+    expect(missingAuthEnv(FULL, 'production')).toEqual([]);
+    expect(missingAuthEnv({ ...FULL, MICROSOFT_CLIENT_ID: ' ', MICROSOFT_CLIENT_SECRET: '' }, 'production')).toEqual([]);
+    expect(missingAuthEnv(WITH_MICROSOFT, 'production')).toEqual([]);
+  });
+
+  it('names the missing half when only one of the Microsoft pair is set', () => {
+    expect(missingAuthEnv({ ...WITH_MICROSOFT, MICROSOFT_CLIENT_SECRET: ' ' }, 'production')).toEqual([
+      'MICROSOFT_CLIENT_SECRET',
+    ]);
+    expect(missingAuthEnv({ ...FULL, MICROSOFT_CLIENT_ID: 'mid' }, 'production')).toEqual([
+      'MICROSOFT_CLIENT_SECRET',
+    ]);
+  });
+
+  it('reports a half of each optional pair together', () => {
+    expect(
+      missingAuthEnv({ ...FULL, GITHUB_SECRET: '', MICROSOFT_CLIENT_ID: 'mid' }, 'production'),
+    ).toEqual(['GITHUB_SECRET', 'MICROSOFT_CLIENT_SECRET']);
+  });
+
+  it('is offered outside production, and in production only with both halves', () => {
+    expect(microsoftSignInEnabled({}, 'development')).toBe(true);
+    expect(microsoftSignInEnabled({}, 'test')).toBe(true);
+    expect(microsoftSignInEnabled(FULL, 'production')).toBe(false);
+    expect(microsoftSignInEnabled({ ...WITH_MICROSOFT, MICROSOFT_CLIENT_ID: ' ' }, 'production')).toBe(false);
+    expect(microsoftSignInEnabled(WITH_MICROSOFT, 'production')).toBe(true);
   });
 });
 

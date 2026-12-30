@@ -5,7 +5,14 @@
  * mode wins, unset fails CLOSED in production, dev keeps the legacy default.
  */
 
-import { parseAllowlist, resolveSignupMode, isSignInAllowed, signupModeWarning } from '@/lib/invite-allowlist';
+import {
+  parseAllowlist,
+  resolveSignupMode,
+  isSignInAllowed,
+  signupModeWarning,
+  signInDecision,
+  NO_EMAIL_SIGN_IN,
+} from '@/lib/invite-allowlist';
 
 describe('parseAllowlist', () => {
   it('returns an empty set for unset/empty input', () => {
@@ -99,6 +106,29 @@ describe('isSignInAllowed', () => {
 });
 
 // #880: invite mode with nobody on the list admits nobody, and the startup log says so.
+// #1300: Microsoft leaves the email claim out when its domain is unverified. An
+// account is never made without an address, in either mode, and the person is told why.
+describe('signInDecision', () => {
+  const invite = { SIGNUP_MODE: 'invite', INVITE_ALLOWLIST: 'alice@example.com', NODE_ENV: 'production' };
+  const open = { SIGNUP_MODE: 'open', NODE_ENV: 'production' };
+
+  it.each([undefined, null, '', '   '])('sends a sign-in with no address (%p) to the explanation, even in open mode', (email) => {
+    expect(signInDecision('microsoft-entra-id', email, open)).toBe(NO_EMAIL_SIGN_IN);
+    expect(signInDecision('microsoft-entra-id', email, invite)).toBe(NO_EMAIL_SIGN_IN);
+  });
+
+  it('points at the sign-in page with the NoEmail error', () => {
+    expect(NO_EMAIL_SIGN_IN).toBe('/auth/signin?error=NoEmail');
+  });
+
+  it('otherwise applies the signup gate unchanged', () => {
+    expect(signInDecision('microsoft-entra-id', 'alice@example.com', invite)).toBe(true);
+    expect(signInDecision('microsoft-entra-id', 'eve@example.com', invite)).toBe(false);
+    expect(signInDecision('microsoft-entra-id', 'eve@example.com', open)).toBe(true);
+    expect(signInDecision('credentials', 'alice@example.com', invite)).toBe(false);
+  });
+});
+
 describe('signupModeWarning', () => {
   const production = { NODE_ENV: 'production' } as const;
 

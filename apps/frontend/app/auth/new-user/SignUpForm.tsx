@@ -1,14 +1,16 @@
-// app/auth/new-user/SignUpForm.tsx: the sign-up form; page.tsx decides showGithub per request.
+// app/auth/new-user/SignUpForm.tsx: the sign-up form; page.tsx decides showGithub and showMicrosoft per request.
 'use client';
 
 import { signIn } from "next-auth/react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { SiGithub, SiGoogle } from "@icons-pack/react-simple-icons";
+import { HugeiconsIcon } from "@/components/ui/icon";
+import { MicrosoftIcon } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 import { COMPANY } from "@/lib/legal/company";
 
-export default function SignUpForm({ showGithub }: { showGithub: boolean }) {
+export default function SignUpForm({ showGithub, showMicrosoft }: { showGithub: boolean; showMicrosoft: boolean }) {
   return (
     <div className="min-h-screen flex items-center justify-center bg-muted">
       <Card className="w-full max-w-md">
@@ -36,6 +38,17 @@ export default function SignUpForm({ showGithub }: { showGithub: boolean }) {
             >
               <SiGithub title="GitHub" className="w-5 h-5" />
               Sign up with GitHub
+            </Button>
+          )}
+
+          {showMicrosoft && (
+            <Button
+              onClick={() => signIn('microsoft-entra-id', { callbackUrl: '/dashboard' })}
+              className="w-full flex items-center justify-center gap-2"
+              variant="outline"
+            >
+              <HugeiconsIcon icon={MicrosoftIcon} className="w-5 h-5" />
+              Sign up with Microsoft
             </Button>
           )}
           
