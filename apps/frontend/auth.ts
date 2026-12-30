@@ -9,7 +9,7 @@ import client from "./lib/db"
 import { mintApiToken } from "./lib/api-token"
 import { isSignInAllowed, signupModeWarning } from "./lib/invite-allowlist"
 import { isAdminEmail } from "./lib/admin-allowlist"
-import { assertAuthConfig, assertDatabaseConfig } from "./lib/auth-config"
+import { assertAuthConfig, assertDatabaseConfig, githubSignInEnabled } from "./lib/auth-config"
 import { resolveExtraTestIdentity } from "./lib/test-credentials"
 import { recordAccountCreated } from "./lib/product-events"
 import { recordVerifiedEmail } from "./lib/verified-email"
@@ -67,17 +67,21 @@ if (isDevelopment || process.env.NODE_ENV === 'test') {
   )
 }
 
-// Always add OAuth providers
+// Google always; GitHub only where this deployment offers it (production runs Google only).
 providers.push(
   GoogleProvider({
     clientId: process.env.GOOGLE_CLIENT_ID || 'dummy-client-id',
     clientSecret: process.env.GOOGLE_CLIENT_SECRET || 'dummy-client-secret',
   }),
-  GitHubProvider({
-    clientId: process.env.GITHUB_ID || 'dummy-client-id',
-    clientSecret: process.env.GITHUB_SECRET || 'dummy-client-secret',
-  })
 )
+if (githubSignInEnabled()) {
+  providers.push(
+    GitHubProvider({
+      clientId: process.env.GITHUB_ID || 'dummy-client-id',
+      clientSecret: process.env.GITHUB_SECRET || 'dummy-client-secret',
+    }),
+  )
+}
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
   // Name the database explicitly, matching the backend convention (bare

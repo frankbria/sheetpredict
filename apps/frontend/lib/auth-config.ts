@@ -21,22 +21,48 @@ export const REQUIRED_PROD_AUTH_ENV = [
   'NEXTAUTH_URL',
   'GOOGLE_CLIENT_ID',
   'GOOGLE_CLIENT_SECRET',
-  'GITHUB_ID',
-  'GITHUB_SECRET',
 ] as const;
+
+/**
+ * GitHub sign-in is optional: a deployment offers it only when both halves are set
+ * (production runs Google only). Half a pair is a mistake, so the guard names the
+ * missing half rather than quietly dropping the provider.
+ */
+export const GITHUB_AUTH_ENV = ['GITHUB_ID', 'GITHUB_SECRET'] as const;
+
+function isSet(env: Record<string, string | undefined>, name: string): boolean {
+  return Boolean(env[name]?.trim());
+}
+
+/**
+ * Whether this deployment offers GitHub sign-in. Always in development and test,
+ * where the dummy fallbacks in `auth.ts` stand in; in production only when both
+ * GITHUB_ID and GITHUB_SECRET are set.
+ */
+export function githubSignInEnabled(
+  env: Record<string, string | undefined> = process.env,
+  nodeEnv: string | undefined = process.env.NODE_ENV,
+): boolean {
+  if (nodeEnv !== 'production') return true;
+  return GITHUB_AUTH_ENV.every((k) => isSet(env, k));
+}
 
 /**
  * Names of required auth env vars that are missing or blank.
  *
  * Returns `[]` outside production (guard disabled for dev/test). In production,
- * a var counts as present when it is a non-empty, non-whitespace string.
+ * a var counts as present when it is a non-empty, non-whitespace string. The
+ * GitHub pair is reported only when exactly one half of it is set.
  */
 export function missingAuthEnv(
   env: Record<string, string | undefined>,
   nodeEnv: string | undefined,
 ): string[] {
   if (nodeEnv !== 'production') return [];
-  return REQUIRED_PROD_AUTH_ENV.filter((k) => !env[k]?.trim());
+  const missing: string[] = REQUIRED_PROD_AUTH_ENV.filter((k) => !isSet(env, k));
+  const githubHalves = GITHUB_AUTH_ENV.filter((k) => isSet(env, k)).length;
+  if (githubHalves === 1) missing.push(...GITHUB_AUTH_ENV.filter((k) => !isSet(env, k)));
+  return missing;
 }
 
 /**

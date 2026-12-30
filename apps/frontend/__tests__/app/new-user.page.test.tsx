@@ -15,6 +15,10 @@ import { COMPANY } from '@/lib/legal/company';
 jest.mock('next-auth/react', () => ({ signIn: jest.fn() }));
 
 describe('SignUpPage', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('links the Terms and Privacy Policy from the sign-up flow', () => {
     render(<SignUpPage />);
     expect(screen.getByRole('link', { name: /terms of service/i })).toHaveAttribute(
@@ -34,6 +38,31 @@ describe('SignUpPage', () => {
       expect.stringMatching(/Sign up with Google$/),
       expect.stringMatching(/Sign up with GitHub$/),
     ]);
+  });
+
+  // Production runs Google only: its server has no GitHub pair, and a button that
+  // cannot work is worse than none. The page reads the setting per request.
+  it('offers Google alone where the server has no GitHub sign-in', () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'production',
+      GITHUB_ID: '',
+      GITHUB_SECRET: '',
+    });
+    render(<SignUpPage />);
+    const providers = screen.getAllByRole('button').map((button) => button.textContent);
+    expect(providers).toEqual([expect.stringMatching(/Sign up with Google$/)]);
+  });
+
+  it('offers GitHub in production where the server has the pair', () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'production',
+      GITHUB_ID: 'id',
+      GITHUB_SECRET: 'secret',
+    });
+    render(<SignUpPage />);
+    expect(screen.getByRole('button', { name: /Sign up with GitHub/i })).toBeInTheDocument();
   });
 
   // #770 AC4: the page used to be two buttons under "Create an Account", with
