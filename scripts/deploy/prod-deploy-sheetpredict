@@ -142,7 +142,9 @@ run_deploy() {
     || die "$REQ_DIR is not the root-owned 0755 directory it should be"
   local request_file=$REQ_DIR/request request
   [[ -f $request_file && ! -L $request_file ]] || die "the request file is missing, a link or not a regular file"
-  [[ "$(stat -c '%U %h' "$request_file")" == "deploy 1" ]] || die "the request file has the wrong owner or extra hard links"
+  # Only deploy may write it: anyone else on this shared box able to write it could pick the digests.
+  [[ "$(stat -c '%U %a %h' "$request_file")" == "deploy 600 1" ]] \
+    || die "the request file must be owned by deploy, mode 0600, with one link"
   # Read with deploy's privileges only, so a link to a root-only file reads nothing.
   request=$(setpriv --reuid=deploy --regid=deploy --clear-groups --reset-env -- head -c 1024 -- "$request_file") \
     || die "cannot read the request file"

@@ -344,6 +344,8 @@ def test_the_wrapper_fixes_where_and_what_it_deploys():
     # Nothing from the caller's environment survives into the deploy.
     assert "exec /usr/bin/env -i PROD_DEPLOY_CLEAN=1" in text
     assert "(( $# == 0 )) || die" in text
+    # The request file: only deploy may write it, and it is no other file's link.
+    assert """stat -c '%U %a %h' "$request_file")" == "deploy 600 1" ]]""" in text
 
 
 def test_the_wrapper_runs_the_same_health_gate_as_staging():
