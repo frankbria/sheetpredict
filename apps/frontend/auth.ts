@@ -2,6 +2,7 @@
 
 import NextAuth from "next-auth"
 import { MongoDBAdapter } from "@auth/mongodb-adapter"
+import { AUTH_PAGES } from "@/lib/auth-pages"
 import GoogleProvider from "next-auth/providers/google"
 import GitHubProvider from "next-auth/providers/github"
 import MicrosoftEntraID from "next-auth/providers/microsoft-entra-id"
@@ -198,10 +199,5 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     },
   },
   secret: process.env.NEXTAUTH_SECRET,
-  pages: {
-    signIn: '/auth/signin',
-    signOut: '/auth/signout',
-    newUser: '/auth/new-user', // New users will be directed here after signing in
-    error: '/auth/error',
-  },
+  pages: AUTH_PAGES,
 })

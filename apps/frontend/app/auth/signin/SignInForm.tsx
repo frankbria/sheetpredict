@@ -16,6 +16,7 @@ import { SiGithub, SiGoogle } from "@icons-pack/react-simple-icons";
 import Link from "next/link";
 import { sanitizeCallbackUrl } from "@/lib/safe-redirect";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { COMPANY } from "@/lib/legal/company";
 
 // Auth.js sends a failed sign-in back to this page as `?error=<type>`. The
 // parameter is caller-controlled, so it only ever selects one of these strings.
@@ -182,6 +183,13 @@ export default function SignInForm({ showGithub, showMicrosoft }: { showGithub: 
               Continue with Microsoft
             </Button>
           )}
+
+          <p className="text-center text-sm text-muted-foreground">
+            New to {COMPANY.serviceName}?{' '}
+            <Link href="/auth/new-user" className="text-primary hover:underline">
+              Create an account
+            </Link>
+          </p>
 
           <p className="pt-2 text-center text-xs text-muted-foreground">
             By continuing you agree to our{' '}

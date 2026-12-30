@@ -19,7 +19,7 @@
  *      the dataset-scoped stages appends `/${datasetId}` (so a stage route `R` can
  *      produce both `R` and `R/:seg`).
  *   3. Framework roots that take no inbound app link: `/` (landing) and everything
- *      under `/auth/` (NextAuth `pages:` targets in `auth.ts`, reached by provider
+ *      under `/auth/` (NextAuth `pages:` targets in `lib/auth-pages.ts`, reached by provider
  *      redirects).
  *
  * Known limitation (shared with the backend mount test): this is a "referenced at
@@ -103,13 +103,13 @@ function collectWorkflowStageRoutes(): string[] {
   return out;
 }
 
-/** The NextAuth pages, read from `auth.ts`'s `pages:` config — the only routes
+/** The NextAuth pages, read from `lib/auth-pages.ts` (`auth.ts`'s `pages:`) — the only routes
  *  reached purely by provider redirect with no inbound app link. Derived from the
  *  config (like the workflow routes) rather than a `/auth/` prefix match, so a NEW
  *  page added under `app/auth/` is NOT auto-exempted: it must be linked or
  *  allowlisted, the same guarantee the guard gives every other route. */
 function collectAuthPages(): string[] {
-  const src = fs.readFileSync(path.join(FRONTEND, 'auth.ts'), 'utf8');
+  const src = fs.readFileSync(path.join(FRONTEND, 'lib', 'auth-pages.ts'), 'utf8');
   const out: string[] = [];
   for (const m of src.matchAll(
     /(?:signIn|signOut|verifyRequest|newUser|error)\s*:\s*['"](\/[^'"]*)['"]/g,
