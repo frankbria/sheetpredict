@@ -127,6 +127,50 @@ echo "=== the fully-configured case still passes ==="
 expect_out "versioning + lifecycle + abort = PASS" \
   enabled ok "lifecycle rule 'expire-noncurrent' present" "UNKNOWN"
 
+# ── Atlas, with a stub `curl` that answers by URL ─────────────────────────────
+# $1 = restore window days, $2 = the newest completed snapshot's age in hours
+# ("none" lists no completed snapshot).
+make_atlas_stub() {
+  local dir newest
+  dir="$(mktemp -d)"
+  if [[ "$2" == none ]]; then
+    newest='{"results":[{"createdAt":"2020-01-01T00:00:00Z","status":"failed"}]}'
+  else
+    newest="{\"results\":[{\"createdAt\":\"$(date -u -d "-$2 hours" +%Y-%m-%dT%H:%M:%SZ)\",\"status\":\"completed\"},{\"createdAt\":\"2020-01-01T00:00:00Z\",\"status\":\"completed\"}]}"
+  fi
+  {
+    echo '#!/usr/bin/env bash'
+    echo 'cat >/dev/null'
+    echo 'case "$*" in'
+    echo "  *backup/snapshots*) echo '$newest' ;;"
+    echo "  *backup/schedule*) echo '{\"restoreWindowDays\": $1, \"policies\":[{\"policyItems\":[{\"frequencyType\":\"hourly\"},{\"frequencyType\":\"daily\"},{\"frequencyType\":\"weekly\"}]}]}' ;;"
+    echo "  *) echo '{\"backupEnabled\": true, \"pitEnabled\": true}' ;;"
+    echo 'esac'
+  } > "$dir/curl"
+  chmod +x "$dir/curl"
+  echo "$dir"
+}
+
+# expect_atlas <desc> <window days> <age hours|none> <must-contain> <exit>
+expect_atlas() {
+  local desc="$1" dir out status=0
+  dir="$(make_atlas_stub "$2" "$3")"
+  out="$(PATH="$dir:$PATH" ATLAS_PUBLIC_KEY=k ATLAS_PRIVATE_KEY=s ATLAS_GROUP_ID=g ATLAS_CLUSTER_NAME=c \
+    bash "$SCRIPT" 2>&1)" || status=$?
+  rm -rf "$dir"
+  if ! grep -qi -- "$4" <<<"$out" || [[ "$status" != "$5" ]]; then
+    fail "$desc — expected '$4' and exit $5, got exit $status"; echo "$out" | sed 's/^/        /'; return
+  fi
+  pass "$desc"
+}
+
+echo
+echo "=== Atlas: the restore window and the newest snapshot ==="
+expect_atlas "a 2-day window and an hour-old snapshot pass" 2 1 "newest snapshot is 1h old" 0
+expect_atlas "a 1-day window fails" 1 1 "restore window is 1 days, under 2" 1
+expect_atlas "a snapshot 30 hours old fails" 2 30 "newest snapshot is 30h old" 1
+expect_atlas "no completed snapshot fails" 2 none "no completed snapshot was listed" 1
+
 echo
 if [[ $FAILED -eq 0 ]]; then
   echo "All verify-backup-config.sh tests passed."

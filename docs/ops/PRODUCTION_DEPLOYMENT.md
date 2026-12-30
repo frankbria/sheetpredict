@@ -114,7 +114,7 @@ A refused request needs a new workflow run. For a promote, the wrapper asks GitH
 compare API without a token (60 calls an hour per address) and refuses when GitHub
 can't answer. A rollback asks nothing: its commit comes from the box's own record and
 was on `main` when it was deployed. `/opt/sheetpredict` and its `scripts/deploy` must
-be root-owned and not group- or world-writable, or the wrapper runs nothing. Its exit code is the run's verdict:
+be root-owned and not group- or world-writable (and `scripts/ops/verify-backup-config.sh`, which the backup job runs), or the wrapper runs nothing. Its exit code is the run's verdict:
 
 | Exit | Meaning |
 | --- | --- |
@@ -141,6 +141,25 @@ only the shape of the two digests. The link between the digests and the commit i
 workflow's `staging-passed` check, in CI. Someone able to write the request as `deploy`
 could pair a `main` commit with another image from this repository's registry path.
 #1330 adds an on-box check of each image's revision label.
+
+## Daily jobs
+
+`production-jobs.yml` runs the app's own maintenance on the box, one job per run, through
+the same wrapper: the request is `MODE=job` and `JOB=<name>`, and the wrapper refuses any
+name not on its list. A job deploys nothing and reads no registry token.
+
+| Job | Schedule (UTC) | What runs |
+| --- | --- | --- |
+| `reconcile` | 06:51 | `app.billing.subscription_counts before`, `app.billing.reconcile_subscriptions --apply`, `app.billing.subscription_counts after`, in the backend container. Without the first count nothing is applied. |
+| `academic-recheck` | 07:51 | `app.billing.academic_recheck --apply`, which acts only where `ACADEMIC_RECHECK_ENABLED=true` is in `.env.production` (unset: it reads and counts). |
+| `backup-check` | 05:21 | `scripts/ops/verify-backup-config.sh` against the production Atlas cluster, with the key read from `/root/sheetpredict-atlas-ops.env` (root, 0600, `NAME=value` lines for `ATLAS_PUBLIC_KEY`, `ATLAS_PRIVATE_KEY`, `ATLAS_GROUP_ID`, `ATLAS_CLUSTER_NAME`; nothing else in it is read). It runs on the box because the key's Atlas access list admits the box, not GitHub's runners. |
+
+A job's exit status is the wrapper's, after the line `[prod-deploy] job <name> exited <n>`;
+without that line no job ran (1 refused, 3 a deploy held the lock). A run that does not exit
+0 opens a `[P2]` issue for that job, and the next clean run closes it. By hand: Actions →
+**Production daily jobs** → Run workflow, branch `main`, pick the job. The wrapper runs the
+job's scripts from `/opt/sheetpredict`, so after a change to them (or to the wrapper) an
+operator moves that checkout to `main` and installs the wrapper again.
 
 ## Ports
 

@@ -15,7 +15,10 @@
 #       APP_VERSION=<40-hex commit>   (a rollback names nothing else: it deploys the
 #       BACKEND_IMAGE=<digest ref>     box's own .deploy-images.previous.env)
 #       FRONTEND_IMAGE=<digest ref>
-#   stdin   line 1 the GHCR user, line 2 the job's short-lived GITHUB_TOKEN
+#     or, for one of the app's own daily jobs (production-jobs.yml):
+#       MODE=job
+#       JOB=reconcile | academic-recheck | backup-check   (an exact list; anything else is refused)
+#   stdin   promote and rollback only: line 1 the GHCR user, line 2 the job's short-lived GITHUB_TOKEN
 #
 # Fixed here, never taken from the caller: the deploy directory, the image names, the health checks.
 # What runs as root is this file and the deploy directory's own scripts, at a commit this wrapper has
@@ -32,6 +35,9 @@
 #
 # Exit: 0 deployed and healthy; 1 refused, nothing changed; 3 another SheetPredict deploy is running;
 # 4 deployed but the health gate failed (the new images run, unchecked: roll back once, or fix forward).
+# A job deploys nothing. It runs a fixed command and exits with that command's status, after printing
+# `[prod-deploy] job <name> exited <status>`, so a caller tells a job's 1 or 3 from a refusal's by
+# that line. Jobs print counts and exception class names only: CI quotes them in a public issue.
 
 APP=sheetpredict
 REQ_DIR=/var/lib/prod-deploy/$APP
@@ -39,6 +45,8 @@ LIVE_DIR=/opt/sheetpredict
 REPO=frankbria/sheetpredict
 IMAGES=ghcr.io/frankbria/sheetpredict
 HEALTH_URL=http://localhost:8010/health/ready
+# The Atlas key the backup check reads: root 0600, NAME=value lines, never in the repo or in CI.
+ATLAS_ENV=/root/sheetpredict-atlas-ops.env
 
 die() { printf '[prod-deploy] REFUSED: %s\n' "$1" >&2; exit "${2:-1}"; }
 log() { printf '[prod-deploy] %s\n' "$*"; }
@@ -52,27 +60,34 @@ check_images() {
     || die "FRONTEND_IMAGE is not a $IMAGES/frontend digest reference"
 }
 
-# Read NAME=value lines from stdin into MODE, APP_VERSION, BACKEND_IMAGE, FRONTEND_IMAGE. Every line must
-# be one of those names, once; anything else is refused before a value is used.
+# Read NAME=value lines from stdin into MODE, APP_VERSION, BACKEND_IMAGE, FRONTEND_IMAGE, JOB. Every line
+# must be one of those names, once; anything else is refused before a value is used.
 parse_request() {
   local line key n=0 seen=" "
-  MODE="" APP_VERSION="" BACKEND_IMAGE="" FRONTEND_IMAGE=""
+  MODE="" APP_VERSION="" BACKEND_IMAGE="" FRONTEND_IMAGE="" JOB=""
   while IFS= read -r line || [[ -n $line ]]; do
     n=$((n + 1))
     (( n <= 4 )) || die "the request has more than four lines"
-    [[ $line =~ ^(MODE|APP_VERSION|BACKEND_IMAGE|FRONTEND_IMAGE)=([A-Za-z0-9@:/._-]*)$ ]] \
+    [[ $line =~ ^(MODE|APP_VERSION|BACKEND_IMAGE|FRONTEND_IMAGE|JOB)=([A-Za-z0-9@:/._-]*)$ ]] \
       || die "request line $n is not NAME=value for a known name"
     key=${BASH_REMATCH[1]}
     [[ $seen != *" $key "* ]] || die "the request names $key twice"
     seen+="$key "
     printf -v "$key" '%s' "${BASH_REMATCH[2]}"
   done
+  [[ $MODE == job || -z $JOB ]] || die "only MODE=job names a JOB"
   case $MODE in
     promote) check_images ;;
     rollback)
       [[ -z $APP_VERSION$BACKEND_IMAGE$FRONTEND_IMAGE ]] \
         || die "a rollback names no images: it deploys the box's previous record" ;;
-    *) die "MODE must be promote or rollback" ;;
+    job)
+      [[ -z $APP_VERSION$BACKEND_IMAGE$FRONTEND_IMAGE ]] || die "a job names no images"
+      case $JOB in
+        reconcile | academic-recheck | backup-check) ;;
+        *) die "JOB must be one of reconcile, academic-recheck, backup-check" ;;
+      esac ;;
+    *) die "MODE must be promote, rollback or job" ;;
   esac
 }
 
@@ -91,7 +106,8 @@ read_previous() {
 # its deploy scripts root-owned, and not writable by group or others.
 require_root_owned_tree() {
   local path
-  for path in "$LIVE_DIR" "$LIVE_DIR/scripts" "$LIVE_DIR/scripts/deploy" "$LIVE_DIR"/scripts/deploy/*.sh; do
+  for path in "$LIVE_DIR" "$LIVE_DIR/scripts" "$LIVE_DIR/scripts/deploy" "$LIVE_DIR"/scripts/deploy/*.sh \
+    "$LIVE_DIR/scripts/ops" "$LIVE_DIR/scripts/ops/verify-backup-config.sh"; do
     [[ -e $path && ! -L $path ]] || die "$path is missing or a link"
     [[ "$(stat -c '%U' "$path")" == root ]] || die "$path is not owned by root"
     (( (8#$(stat -c '%a' "$path") & 8#022) == 0 )) || die "$path is writable by group or others"
@@ -123,6 +139,59 @@ health_gate() {
   grep -q '^frontend: ' <<<"$verdict" || { log "the frontend probe printed no verdict"; return 1; }
 }
 
+# One module in the running backend container. The container's stderr stays on the box (a traceback can
+# quote a connection string); the modules say what failed, by class, on stdout. Compose's own errors travel.
+in_backend() {
+  (cd "$LIVE_DIR" && scripts/deploy/compose.sh exec -T backend sh -c 'exec python -m "$@" 2>/dev/null' sh "$@" </dev/null)
+}
+
+# The reconciliation, between two counts of the subscriptions by tier and status, so a wrong --apply
+# shows in the output. Without the first count it does not run.
+job_reconcile() {
+  local status=0
+  in_backend app.billing.subscription_counts before || return
+  in_backend app.billing.reconcile_subscriptions --apply || status=$?
+  in_backend app.billing.subscription_counts after || (( status )) || status=3
+  return "$status"
+}
+
+# The Atlas posture: Cloud Backup and point-in-time restore on, the snapshot policy, the restore window and
+# the newest snapshot's age, with the root-only key file. Only its four names are read, and never sourced.
+job_backup_check() {
+  local line name
+  local -A atlas=()
+  if [[ ! -f $ATLAS_ENV || -L $ATLAS_ENV || "$(stat -c '%U %a' "$ATLAS_ENV")" != "root 600" ]]; then
+    echo "missing settings: $ATLAS_ENV (a root-owned 0600 file)"
+    return 2
+  fi
+  while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $line =~ ^(ATLAS_PUBLIC_KEY|ATLAS_PRIVATE_KEY|ATLAS_GROUP_ID|ATLAS_CLUSTER_NAME)=([A-Za-z0-9._-]+)$ ]]; then
+      atlas[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
+    fi
+  done <"$ATLAS_ENV"
+  for name in ATLAS_PUBLIC_KEY ATLAS_PRIVATE_KEY ATLAS_GROUP_ID ATLAS_CLUSTER_NAME; do
+    [[ -n ${atlas[$name]:-} ]] || { echo "missing settings: $name in $ATLAS_ENV"; return 2; }
+  done
+  # Exported in a subshell, never on a command line (argv is readable by every user on the box).
+  (
+    export ATLAS_PUBLIC_KEY=${atlas[ATLAS_PUBLIC_KEY]} ATLAS_PRIVATE_KEY=${atlas[ATLAS_PRIVATE_KEY]} \
+      ATLAS_GROUP_ID=${atlas[ATLAS_GROUP_ID]} ATLAS_CLUSTER_NAME=${atlas[ATLAS_CLUSTER_NAME]}
+    bash "$LIVE_DIR/scripts/ops/verify-backup-config.sh" </dev/null
+  )
+}
+
+run_job() {
+  local status=0
+  log "job: $JOB"
+  case $JOB in
+    reconcile) job_reconcile || status=$? ;;
+    academic-recheck) in_backend app.billing.academic_recheck --apply || status=$? ;;
+    backup-check) job_backup_check || status=$? ;;
+  esac
+  log "job $JOB exited $status"
+  return "$status"
+}
+
 run_deploy() {
   # Scrub the environment once: nothing from the caller reaches git, docker, compose or the scripts.
   if [[ "${PROD_DEPLOY_CLEAN:-}" != 1 ]]; then
@@ -152,6 +221,12 @@ run_deploy() {
   : >"$request_file"
   require_root_owned_tree
   parse_request <<<"$request"
+  # A job deploys nothing: no images, no registry login, no stdin.
+  if [[ $MODE == job ]]; then
+    local job_status=0
+    run_job 9>&- || job_status=$?
+    exit "$job_status"
+  fi
   # A promote's commit must be on main. A rollback's was, when it was deployed: it comes from the
   # box's own record, so it needs no answer from GitHub (whose limit the box shares) in an incident.
   if [[ $MODE == promote ]]; then require_on_main; else read_previous; fi

@@ -1,0 +1,224 @@
+name: Production daily jobs
+
+# The app's own daily maintenance on the production box (#1295 row, after #833). Each
+# run does one job, chosen by its schedule, or by hand (Actions -> Production daily
+# jobs -> Run workflow):
+#   reconcile         python -m app.billing.reconcile_subscriptions --apply, between two
+#                     counts of the subscriptions by tier and status (a wrong rewrite
+#                     shows as a change in them). Staging's twin: subscription-reconcile.yml.
+#   academic-recheck  python -m app.billing.academic_recheck --apply. It acts only where
+#                     ACADEMIC_RECHECK_ENABLED is "true" in .env.production (unset: it reads
+#                     and counts only). Staging's twin: academic-recheck.yml.
+#   backup-check      scripts/ops/verify-backup-config.sh against the production Atlas
+#                     cluster: Cloud Backup, point-in-time restore, the snapshot policy, the
+#                     restore window and the newest snapshot's age. It runs on the box because
+#                     the Atlas key's access list admits the box, not GitHub's runners; the key
+#                     lives in a root-only file there, never in CI.
+#
+# CI never gets root or docker on the shared box. As deploy-production.yml does, it logs in
+# over Tailscale SSH as the unprivileged `deploy` user, writes the request file (MODE=job,
+# JOB=<name>) and runs the root-owned wrapper (scripts/deploy/prod-deploy-sheetpredict) with
+# sudo and no arguments. The wrapper accepts only these three job names, and runs a fixed
+# command for each from the live checkout.
+#
+# Shares deploy-production.yml's concurrency group: both write the one request file, so a
+# job and a deploy never interleave. A run waiting behind a deploy can be replaced by a newer
+# waiting run (GitHub keeps one pending run per group); the next day's run covers it.
+#
+# A run that does not exit 0 opens (or comments on) a [P2] issue for its job, and the next
+# clean run closes it. The output is counts and exception class names only, because the
+# issue is public; file_alert.sh also redacts the box's names.
+
+on:
+  schedule:
+    - cron: '51 6 * * *'   # reconcile (staging's runs at 06:41)
+    - cron: '51 7 * * *'   # academic-recheck (staging's runs at 07:41)
+    - cron: '21 5 * * *'   # backup-check
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "The job to run on production"
+        type: choice
+        options: [reconcile, academic-recheck, backup-check]
+        default: reconcile
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  run:
+    name: Run a production job
+    if: github.repository == 'frankbria/sheetpredict' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: Production
+    # The reconciliation stops itself inside its own budget; this is for a hung ssh, and
+    # leaves the report steps time inside the job's limit.
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    env:
+      HOST: ${{ secrets.HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+    steps:
+      - name: Pick the job
+        id: pick
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT: ${{ inputs.job }}
+        run: |
+          case "$SCHEDULE" in
+            '51 6 * * *') job=reconcile ;;
+            '51 7 * * *') job=academic-recheck ;;
+            '21 5 * * *') job=backup-check ;;
+            *) job="$INPUT" ;;
+          esac
+          case "$job" in
+            reconcile)
+              phrase="Production's daily reconcile is failing"; label=billing
+              counts='^subscriptions with a stripe id: ' ;;
+            academic-recheck)
+              phrase="Production's daily Academic check is failing"; label=billing
+              counts='^academic subscriptions: ' ;;
+            backup-check)
+              phrase="Production's daily backup check is failing"; label=ops
+              counts='^checked: ' ;;
+            *) echo "::error::No job for schedule '$SCHEDULE' or input '$INPUT'"; exit 1 ;;
+          esac
+          {
+            echo "job=$job"
+            echo "phrase=$phrase"
+            echo "title=[P2] [$label] $phrase"
+            echo "counts=$counts"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check production settings are configured
+        timeout-minutes: 1
+        env:
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          missing=()
+          [ -n "$HOST" ]            || missing+=("HOST (secret)")
+          [ -n "$SSH_KNOWN_HOSTS" ] || missing+=("SSH_KNOWN_HOSTS (secret)")
+          [ -n "$DEPLOY_USER" ]     || missing+=("DEPLOY_USER (variable)")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Production settings not set: ${missing[*]}. See the deploy-production.yml header."
+            exit 1
+          fi
+
+      - name: Connect to Tailscale
+        timeout-minutes: 2
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Pin the host key
+        timeout-minutes: 1
+        env:
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KNOWN_HOSTS" >> ~/.ssh/known_hosts
+
+      - name: Run the job through the wrapper
+        id: job
+        timeout-minutes: 14
+        env:
+          JOB: ${{ steps.pick.outputs.job }}
+          COUNTS: ${{ steps.pick.outputs.counts }}
+        run: |
+          printf 'MODE=job\nJOB=%s\n' "$JOB" > request
+          # Fixed remote commands: nothing from the request is in a command string.
+          status=0
+          ssh -o BatchMode=yes "$DEPLOY_USER@$HOST" 'cat > /var/lib/prod-deploy/sheetpredict/request' < request \
+            2> /tmp/job.err || status=$?
+          if [ "$status" -eq 0 ]; then
+            ssh -o BatchMode=yes "$DEPLOY_USER@$HOST" 'sudo -n /usr/local/sbin/prod-deploy-sheetpredict' \
+              < /dev/null > /tmp/job.txt 2>> /tmp/job.err || status=$?
+          fi
+          # The job's own status, from the wrapper's last line. Without that line the job never
+          # ran: 1 is a refusal, 3 another deploy holding the lock, 255 ssh.
+          line=$(grep -E "^\[prod-deploy\] job $JOB exited [0-9]+$" /tmp/job.txt 2>/dev/null | tail -n 1 || true)
+          if [ -n "$line" ]; then
+            ran=yes; status=${line##* }
+            # Counts or it did not run: an exec that never started the module can exit 0 or 1
+            # having printed nothing.
+            if [ "$status" -le 1 ] && ! grep -qE "$COUNTS" /tmp/job.txt; then
+              echo "no counts were printed: the job did not run in the container" >> /tmp/job.txt
+              status=4
+            fi
+          else
+            ran=no
+            [ "$status" -ne 0 ] || status=1
+          fi
+          echo "$status $ran" > /tmp/job.status
+          cat /tmp/job.txt 2>/dev/null || true
+          {
+            echo "## Production job: $JOB (exit $status)"
+            echo
+            echo '```'
+            cat /tmp/job.txt 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Report the failure on an issue
+        # Not keyed on the job step's outcome: a tailnet or ssh step that fails first leaves it
+        # skipped, and a schedule that cannot reach the box is a schedule that is not running.
+        if: failure() || cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB: ${{ steps.pick.outputs.job }}
+          TITLE: ${{ steps.pick.outputs.title }}
+          PHRASE: ${{ steps.pick.outputs.phrase }}
+        run: |
+          read -r status ran < /tmp/job.status 2>/dev/null || { status="not run"; ran=no; }
+          if [ "$ran" = no ]; then
+            case "$status" in
+              1) verdict="The wrapper refused the request, so no job ran (its reason is in the stderr below, after REFUSED). Usually the live checkout or the wrapper on the box is older than this workflow: an operator moves /opt/sheetpredict to main and reinstalls the wrapper (docs/ops/PRODUCTION_DEPLOYMENT.md).";;
+              3) verdict="Exit status 3 before the job started: a production deploy held the lock. The next run covers it.";;
+              255) verdict="Exit status 255: ssh could not reach the box or sign in as the deploy user.";;
+              "not run") verdict="The job did not run: an earlier step (settings, tailnet or host key) failed, or the run timed out; see the run log.";;
+              *) verdict="Exit status $status before the job started.";;
+            esac
+          else
+            case "$JOB:$status" in
+              *:4) verdict="Exit status 4: the command printed no counts, so the job did not run in the container (it never started, or failed while loading). Run it on the box by hand to read its error.";;
+              *:137) verdict="Exit status 137: the process was SIGKILLed, so the backend container restarted under it (a deploy, or a boot loop).";;
+              reconcile:*) verdict="Exit status $status from the reconciliation. The statuses mean what they mean on staging: read the verdicts in subscription-reconcile.yml's report step (1 missing, unreadable or changed rows; 2 a missing setting; 3 did not finish, or a count before or after it failed; 5 Stripe busy on two runs running). Compare the counts before and after the run: a change nobody expected means the --apply rewrote rows it should not have.";;
+              academic-recheck:*) verdict="Exit status $status from the Academic re-check. The statuses mean what they mean on staging: read the verdicts in academic-recheck.yml's report step (1 an action failed; 2 a missing setting; 3 did not finish).";;
+              backup-check:2) verdict="Exit status 2: the Atlas key file on the box is missing, incomplete, or not root-owned with mode 0600 (named in the output). An operator puts it back from the provider's settings.";;
+              backup-check:*) verdict="Exit status $status from the backup check: a FAIL line above names what is wrong with production's Atlas backups (Cloud Backup, point-in-time restore, the snapshot policy, the restore window or the newest snapshot's age). See docs/ops/DATA_ERASURE_AND_BACKUP_RUNBOOK.md section 2.";;
+              *) verdict="Exit status $status.";;
+            esac
+          fi
+          output=$(cat /tmp/job.txt 2>/dev/null || true); [ -n "$output" ] || output='(nothing was printed)'
+          stderr=$(tail -n 20 /tmp/job.err 2>/dev/null || true); [ -n "$stderr" ] || stderr='(empty)'
+          # shellcheck disable=SC2016 # the backticks are literal markdown fences
+          body=$(printf 'Run: %s\n\n%s\n\n## Output\n```\n%s\n```\n\n<details><summary>stderr (last 20 lines)</summary>\n\n```\n%s\n```\n</details>\n' \
+            "$RUN_URL" "$verdict" "$output" "$stderr")
+          printf '%s' "$body" | scripts/ci/file_alert.sh "$TITLE" "$PHRASE"
+
+      - name: Close a recovered alert
+        if: steps.job.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PHRASE: ${{ steps.pick.outputs.phrase }}
+        run: |
+          for n in $(gh issue list --state open --search "\"$PHRASE\" in:title" --json number --jq '.[].number'); do
+            gh issue close "$n" --comment "Recovered: the job ran clean in $RUN_URL"
+          done

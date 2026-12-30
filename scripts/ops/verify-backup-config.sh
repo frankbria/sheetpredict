@@ -15,7 +15,10 @@
 #
 # Atlas checks additionally need (Atlas Admin API, digest auth):
 #   ATLAS_PUBLIC_KEY / ATLAS_PRIVATE_KEY / ATLAS_GROUP_ID / ATLAS_CLUSTER_NAME
-# Absent, the Atlas section reports SKIP and the S3 checks still run.
+# Absent, the Atlas section reports SKIP and the S3 checks still run. The Atlas section
+# also needs jq, and checks the point-in-time restore window (at least
+# MIN_RESTORE_WINDOW_DAYS, default 2) and that the newest completed snapshot is under
+# MAX_SNAPSHOT_AGE_HOURS old (default 26: a broken schedule shows within a day).
 #
 # Credentials are read from the environment and the ambient AWS CLI config. This
 # script never prints a credential, never writes one anywhere, and never passes
@@ -196,6 +199,29 @@ CURLCFG
         fail "snapshot policy has no ${freq} item (runbook 2.2)"
       fi
     done
+
+    min_window="${MIN_RESTORE_WINDOW_DAYS:-2}"
+    window="$(jq -r '.restoreWindowDays // empty' <<<"$policy" 2>/dev/null)"
+    if [[ "$window" =~ ^[0-9]+$ ]] && (( window >= min_window )); then
+      pass "restore window is ${window} days"
+    else
+      fail "restore window is ${window:-unknown} days, under ${min_window} (runbook 2.2)"
+    fi
+
+    max_age="${MAX_SNAPSHOT_AGE_HOURS:-26}"
+    snapshots="$(atlas_get "${API}/groups/${ATLAS_GROUP_ID}/clusters/${ATLAS_CLUSTER_NAME}/backup/snapshots?itemsPerPage=100" 2>/dev/null)"
+    newest="$(jq -r '[.results[]? | select(.status == "completed") | .createdAt] | max // empty' <<<"$snapshots" 2>/dev/null)"
+    newest_epoch="$(date -u -d "$newest" +%s 2>/dev/null)"
+    if [[ -n "$newest" && -n "$newest_epoch" ]]; then
+      age=$(( ($(date -u +%s) - newest_epoch) / 3600 ))
+      if (( age < max_age )); then
+        pass "newest snapshot is ${age}h old (${newest})"
+      else
+        fail "newest snapshot is ${age}h old (${newest}), not under ${max_age}h"
+      fi
+    else
+      fail "no completed snapshot was listed"
+    fi
   fi
 fi
 
