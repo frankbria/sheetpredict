@@ -102,6 +102,9 @@ As root, from a checkout of a commit on `main`:
 ```bash
 install -o root -g root -m 0755 scripts/deploy/prod-deploy-sheetpredict /usr/local/sbin/
 install -d -o root -g root -m 0755 /var/lib/prod-deploy/sheetpredict
+# deploy cannot create files there; it may only overwrite this one (the wrapper checks
+# its owner and that it has a single link):
+install -o deploy -g deploy -m 0600 /dev/null /var/lib/prod-deploy/sheetpredict/request
 # in the box's sudoers file for deploy, beside the other apps' lines:
 deploy ALL=(root) NOPASSWD: /usr/local/sbin/prod-deploy-sheetpredict ""
 ```
