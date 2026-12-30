@@ -2,6 +2,7 @@
 
 import NextAuth from "next-auth"
 import { MongoDBAdapter } from "@auth/mongodb-adapter"
+import { AUTH_PAGES } from "@/lib/auth-pages"
 import GoogleProvider from "next-auth/providers/google"
 import GitHubProvider from "next-auth/providers/github"
 import MicrosoftEntraID from "next-auth/providers/microsoft-entra-id"
@@ -198,13 +199,5 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     },
   },
   secret: process.env.NEXTAUTH_SECRET,
-  pages: {
-    signIn: '/auth/signin',
-    signOut: '/auth/signout',
-    // A first sign-in lands on the dashboard, which sends a new user into onboarding
-    // (useOnboardingRedirect). Never a page under /auth/: /auth/new-user is the
-    // sign-up form, and landing there signed in read as "sign up again".
-    newUser: '/dashboard',
-    error: '/auth/error',
-  },
+  pages: AUTH_PAGES,
 })

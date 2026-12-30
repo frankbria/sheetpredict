@@ -1,26 +1,140 @@
 /**
- * a first sign-in must land in the app, in one click.
+ * @jest-environment node
  *
- * Auth.js sends a newly created user to `pages.newUser` instead of the callback URL.
- * It pointed at /auth/new-user, the sign-up form, so the first sign-in showed
- * "Create an Account" inside the signed-in shell and needed a second click. Read
- * from the config the same way the route-reachability guard reads it.
+ * A first sign-in lands in the app in one click.
+ *
+ * Auth.js sends a user it has just created to `pages.newUser` instead of the
+ * callback URL. That was /auth/new-user, the sign-up form, so the first sign-in
+ * showed "Create an Account" inside the signed-in shell and needed a second click.
+ *
+ * This drives Auth.js itself through a whole OAuth sign-in with the app's real
+ * `AUTH_PAGES`: a stand-in provider (its token and profile endpoints answered by
+ * `customFetch`) and an in-memory adapter, so the first sign-in creates a user
+ * exactly as the Mongo adapter does. The redirect it checks is the one the
+ * browser follows after the provider sends it back.
  */
 import fs from 'fs';
 import path from 'path';
+import { Auth, customFetch } from '@auth/core';
+import type { Adapter, AdapterAccount, AdapterUser } from '@auth/core/adapters';
+import type { OAuthConfig } from '@auth/core/providers';
+import { AUTH_PAGES } from '@/lib/auth-pages';
 
-const AUTH_TS = fs.readFileSync(path.join(__dirname, '..', '..', 'auth.ts'), 'utf8');
+const ORIGIN = 'https://dev.example.test';
+const CALLBACK_URL = `${ORIGIN}/upload`;
 
-function pagesEntry(name: string): string | undefined {
-  return AUTH_TS.match(new RegExp(`${name}\\s*:\\s*['"](/[^'"]*)['"]`))?.[1];
+function memoryAdapter(): Adapter {
+  const users = new Map<string, AdapterUser>();
+  const accounts = new Map<string, string>();
+  return {
+    createUser: async (user) => {
+      const created = { ...user, id: `user-${users.size + 1}` };
+      users.set(created.id, created);
+      return created;
+    },
+    getUser: async (id) => users.get(id) ?? null,
+    getUserByEmail: async (email) => [...users.values()].find((u) => u.email === email) ?? null,
+    getUserByAccount: async ({ provider, providerAccountId }) =>
+      users.get(accounts.get(`${provider}:${providerAccountId}`) ?? '') ?? null,
+    updateUser: async (user) => ({ ...users.get(user.id)!, ...user }),
+    linkAccount: async (account: AdapterAccount) => {
+      accounts.set(`${account.provider}:${account.providerAccountId}`, account.userId);
+    },
+  };
 }
 
-describe('where a first sign-in lands', () => {
-  it('is the dashboard, which starts onboarding', () => {
-    expect(pagesEntry('newUser')).toBe('/dashboard');
+/** Answers the provider's token and profile requests, as the real provider would. */
+const providerEndpoints = async (input: RequestInfo | URL): Promise<Response> => {
+  const url = String(input instanceof Request ? input.url : input);
+  if (url.endsWith('/token')) {
+    return Response.json({ access_token: 'stand-in-access-token', token_type: 'bearer' });
+  }
+  if (url.endsWith('/userinfo')) {
+    return Response.json({ sub: 'person-1', email: 'new.person@example.test', name: 'New Person' });
+  }
+  return new Response('not found', { status: 404 });
+};
+
+const provider: OAuthConfig<{ sub: string; email: string; name: string }> = {
+  id: 'stand-in',
+  name: 'Stand-in',
+  type: 'oauth',
+  clientId: 'client',
+  clientSecret: 'secret',
+  authorization: 'https://provider.example.test/authorize',
+  token: 'https://provider.example.test/token',
+  userinfo: 'https://provider.example.test/userinfo',
+  checks: ['state'],
+  profile: (p) => ({ id: p.sub, email: p.email, name: p.name }),
+  [customFetch]: providerEndpoints,
+};
+
+/** Cookies a response sets, as one Cookie header (name=value pairs only). */
+function cookiesFrom(response: Response, jar: Map<string, string>): string {
+  for (const line of response.headers.getSetCookie()) {
+    const [pair] = line.split(';');
+    const at = pair.indexOf('=');
+    jar.set(pair.slice(0, at), pair.slice(at + 1));
+  }
+  return [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
+}
+
+/** One whole sign-in, from the button to the provider's return. Returns where it lands. */
+async function signInOnce(adapter: Adapter): Promise<URL> {
+  const config = {
+    adapter,
+    providers: [provider],
+    pages: AUTH_PAGES,
+    session: { strategy: 'jwt' as const },
+    secret: 'test-secret-at-least-thirty-two-characters',
+    trustHost: true,
+    basePath: '/api/auth',
+  };
+  const jar = new Map<string, string>();
+  const csrf = await Auth(new Request(`${ORIGIN}/api/auth/csrf`), config);
+  const { csrfToken } = (await csrf.json()) as { csrfToken: string };
+
+  const start = await Auth(
+    new Request(`${ORIGIN}/api/auth/signin/stand-in`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie: cookiesFrom(csrf, jar) },
+      body: new URLSearchParams({ csrfToken, callbackUrl: CALLBACK_URL }),
+    }),
+    config,
+  );
+  const authorize = new URL(start.headers.get('location') ?? '');
+  expect(authorize.origin + authorize.pathname).toBe('https://provider.example.test/authorize');
+
+  const back = await Auth(
+    new Request(
+      `${ORIGIN}/api/auth/callback/stand-in?code=stand-in-code&state=${authorize.searchParams.get('state')}`,
+      { headers: { cookie: cookiesFrom(start, jar) } },
+    ),
+    config,
+  );
+  expect(back.status).toBe(302);
+  return new URL(back.headers.get('location') ?? '', ORIGIN);
+}
+
+describe('where a sign-in lands', () => {
+  it('lands a brand-new user on the dashboard (which starts onboarding), in one click', async () => {
+    const landed = await signInOnce(memoryAdapter());
+    expect(landed.pathname).toBe('/dashboard');
   });
 
-  it('is never a page under /auth/ (sign-in, sign-up or error)', () => {
-    expect(pagesEntry('newUser')).not.toMatch(/^\/auth\//);
+  it('lands a returning user on the page they were heading to', async () => {
+    const adapter = memoryAdapter();
+    await signInOnce(adapter);
+    const landed = await signInOnce(adapter);
+    expect(landed.href).toBe(CALLBACK_URL);
+  });
+
+  it('never sends a new user to a page under /auth/ (sign-in, sign-up or error)', () => {
+    expect(AUTH_PAGES.newUser).not.toMatch(/^\/auth\//);
+  });
+
+  it('is the configuration auth.ts actually uses', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'auth.ts'), 'utf8');
+    expect(src).toMatch(/^\s*pages:\s*AUTH_PAGES,\s*$/m);
   });
 });
