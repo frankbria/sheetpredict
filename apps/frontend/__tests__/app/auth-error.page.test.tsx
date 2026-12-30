@@ -1,9 +1,9 @@
 /**
- * Auth error page — invite-only "request access" message (issue #261).
+ * Auth error page: the "opening soon" message (issues #261, #770).
  *
- * A rejected sign-in redirects to /auth/error?error=AccessDenied; the page must
- * show a clear invite-only message and a Request access action (not a generic
- * error).
+ * A sign-in the invite list refuses redirects to /auth/error?error=AccessDenied; the
+ * page must say plainly that sign-up opens soon and offer to tell them when, not show
+ * an error or a bare refusal.
  */
 
 import { render, screen } from '@testing-library/react';
@@ -17,20 +17,24 @@ jest.mock('next/navigation', () => ({
 }));
 
 describe('AuthErrorPage', () => {
-  it('shows an invite-only message and Request access button for AccessDenied', () => {
+  // A visitor who isn't on the invite list arrived early: they see a plain
+  // "opening soon" message and a way to hear when sign-up opens, never a refusal.
+  it('tells a visitor who is not invited that sign-up is opening soon', () => {
     mockError = 'AccessDenied';
     render(<AuthErrorPage />);
-    expect(screen.getByText('Invite Required')).toBeInTheDocument();
-    expect(screen.getByText(/invite-only beta/i)).toBeInTheDocument();
+    expect(screen.getByText('Opening soon')).toBeInTheDocument();
+    expect(screen.getByText(/isn't open for new accounts yet/i)).toBeInTheDocument();
+    expect(screen.getByText(/open to everyone soon/i)).toBeInTheDocument();
+    expect(screen.queryByText(/invite required|denied|error/i)).not.toBeInTheDocument();
     // asChild renders the action as a real <a> (role "link"), not a nested <button>.
-    expect(screen.getByRole('link', { name: /request access/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /get notified when we open/i })).toBeInTheDocument();
   });
 
-  it('requests access at the company support mailbox by default (#770)', () => {
+  it('asks the company support mailbox to tell them when it opens, by default (#770)', () => {
     mockError = 'AccessDenied';
     render(<AuthErrorPage />);
-    expect(screen.getByRole('link', { name: /request access/i }).getAttribute('href')).toBe(
-      `mailto:${COMPANY.supportEmail}?subject=Beta%20access%20request`,
+    expect(screen.getByRole('link', { name: /get notified/i }).getAttribute('href')).toBe(
+      `mailto:${COMPANY.supportEmail}?subject=Tell%20me%20when%20${COMPANY.serviceName}%20opens`,
     );
   });
 
@@ -43,12 +47,12 @@ describe('AuthErrorPage', () => {
     },
   );
 
-  it('shows no Request access action for unrelated errors', () => {
+  it('offers no notify action for unrelated errors', () => {
     mockError = 'Configuration';
     render(<AuthErrorPage />);
     expect(screen.getByText('Authentication Error')).toBeInTheDocument();
     expect(
-      screen.queryByRole('link', { name: /request access/i }),
+      screen.queryByRole('link', { name: /get notified/i }),
     ).not.toBeInTheDocument();
   });
 });
