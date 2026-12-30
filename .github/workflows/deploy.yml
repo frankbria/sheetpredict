@@ -282,6 +282,30 @@ jobs:
           grep -q '^frontend: ' /tmp/frontend-probe.txt || { echo "The frontend probe printed no verdict (exit $frontend)."; exit 1; }
           exit "$frontend"
 
+      # What production may be given (#833): the commit and the two digests this run
+      # deployed AND that passed the health gate above. deploy-production.yml promotes
+      # staging's record only if a successful run of this workflow uploaded these exact
+      # three lines, so a later run that rebuilt the images and failed its gate, or a
+      # run that skipped the deploy, approves nothing.
+      - name: Record the images that passed
+        if: steps.preflight.outputs.configured == 'true'
+        env:
+          APP_VERSION: ${{ github.sha }}
+          BACKEND_IMAGE: ${{ needs.build-images.outputs.backend }}
+          FRONTEND_IMAGE: ${{ needs.build-images.outputs.frontend }}
+        run: |
+          mkdir -p staging-passed
+          printf 'APP_VERSION=%s\nBACKEND_IMAGE=%s\nFRONTEND_IMAGE=%s\n' \
+            "$APP_VERSION" "$BACKEND_IMAGE" "$FRONTEND_IMAGE" > staging-passed/staging-passed.env
+
+      - name: Upload the images that passed
+        if: steps.preflight.outputs.configured == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staging-passed
+          path: staging-passed/staging-passed.env
+          retention-days: 90
+
       - name: Backend container state
         # Status fields and exception CLASS names only (public run log) — see the
         # script header. Mirrors staging-health.yml's step (#757).

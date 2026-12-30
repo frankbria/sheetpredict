@@ -168,17 +168,46 @@ def test_a_promote_deploys_exactly_the_digests_staging_runs():
     assert "scripts/deploy/deploy_images.sh" in deploy["run"]
 
 
-def test_a_promote_needs_a_passed_staging_deploy_of_that_commit():
+def test_a_promote_needs_a_passed_staging_run_of_these_exact_images():
+    """A green run for the commit is not enough: a re-run can rebuild the images and
+    fail its gate, and a run can skip the deploy. Only the digests a run's health gate
+    passed, which it uploads as `staging-passed`, approve the record."""
     staging = _workflow()["jobs"]["staging-record"]
     check = next(
-        s for s in staging["steps"] if s["name"] == "Check staging passed this commit"
+        s for s in staging["steps"] if s["name"] == "Check staging passed these images"
     )
 
     assert "actions/workflows/deploy.yml/runs?branch=main" in check["run"]
-    assert "head_sha=$APP_VERSION" in check["run"]
-    assert "status=success" in check["run"]
-    assert "exit 1" in check["run"]
+    assert "head_sha=$APP_VERSION" in check["run"] and "status=success" in check["run"]
+    assert "gh run download" in check["run"] and "--name staging-passed" in check["run"]
+    assert '= "$want" ]' in check["run"], "the uploaded lines must equal the record"
+    for name in ("APP_VERSION", "BACKEND_IMAGE", "FRONTEND_IMAGE"):
+        assert check["env"][name] == f"${{{{ steps.record.outputs.{name} }}}}"
+    assert check["run"].rstrip().endswith("exit 1")
     assert staging["permissions"] == {"contents": "read", "actions": "read"}
+
+
+def test_staging_uploads_only_the_images_its_health_gate_passed():
+    deploy = yaml.safe_load((REPO_ROOT / ".github/workflows/deploy.yml").read_text())[
+        "jobs"
+    ]["deploy-staging"]
+    names = [step["name"] for step in deploy["steps"]]
+    record = deploy["steps"][names.index("Record the images that passed")]
+    upload = deploy["steps"][names.index("Upload the images that passed")]
+
+    assert names.index("Health check") < names.index("Record the images that passed")
+    assert names.index("Record the images that passed") < names.index(
+        "Upload the images that passed"
+    )
+    for step in (record, upload):
+        # No `failure()`/`always()`: a failed gate stops the job before these steps.
+        assert step["if"] == "steps.preflight.outputs.configured == 'true'"
+    assert record["env"] == {
+        "APP_VERSION": "${{ github.sha }}",
+        "BACKEND_IMAGE": "${{ needs.build-images.outputs.backend }}",
+        "FRONTEND_IMAGE": "${{ needs.build-images.outputs.frontend }}",
+    }
+    assert upload["with"]["name"] == "staging-passed"
 
 
 def test_a_rollback_reads_productions_previous_record_and_skips_staging():

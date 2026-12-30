@@ -6,9 +6,9 @@ name: Deploy (Production)
 #
 # Started by hand only (Actions → Deploy (Production) → Run workflow), from main:
 #   mode promote   reads the record of what staging runs (.deploy-images.env on the
-#                  staging box), checks that a deploy.yml run on main for that commit
-#                  succeeded (so its images passed staging's health gate), and deploys
-#                  those digests to production.
+#                  staging box), checks that a successful deploy.yml run on main
+#                  uploaded those exact digests as `staging-passed` (it does so only
+#                  after its health gate), and deploys them to production.
 #   mode rollback  deploys production's previous record (.deploy-images.previous.env,
 #                  which deploy_images.sh keeps), with the same health gate. Running it
 #                  again goes forward again: each deploy keeps the one it replaced.
@@ -91,20 +91,31 @@ jobs:
           set -o pipefail
           scripts/deploy/on_box.sh scripts/deploy/read_record.sh | tee -a "$GITHUB_OUTPUT"
 
-      - name: Check staging passed this commit
+      - name: Check staging passed these images
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_VERSION: ${{ steps.record.outputs.APP_VERSION }}
+          BACKEND_IMAGE: ${{ steps.record.outputs.BACKEND_IMAGE }}
+          FRONTEND_IMAGE: ${{ steps.record.outputs.FRONTEND_IMAGE }}
         run: |
-          # The record names what staging RUNS; a successful deploy.yml run on main for
-          # that commit is what says its images passed staging's health gate. A record
-          # from a hand deploy, a branch or a failed gate has no such run.
-          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&head_sha=$APP_VERSION&status=success&per_page=1" --jq '.total_count')
-          if [ "${passed:-0}" -lt 1 ]; then
-            echo "::error::staging runs $APP_VERSION, but no deploy.yml run on main for it succeeded; not promoting."
-            exit 1
-          fi
-          echo "Staging passed $APP_VERSION."
+          # The record names what staging RUNS. Promote it only if a successful deploy.yml
+          # run on main uploaded these exact three lines as `staging-passed`, which it
+          # does only after its health gate passed (#833). A green run that skipped the
+          # deploy, or a re-run whose rebuilt images failed the gate, uploaded nothing
+          # matching, so neither approves the record.
+          want=$(printf 'APP_VERSION=%s\nBACKEND_IMAGE=%s\nFRONTEND_IMAGE=%s\n' \
+            "$APP_VERSION" "$BACKEND_IMAGE" "$FRONTEND_IMAGE")
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&head_sha=$APP_VERSION&status=success&per_page=20" --jq '.workflow_runs[].id')
+          for run in $runs; do
+            dir=$(mktemp -d)
+            if gh run download "$run" --repo "$GITHUB_REPOSITORY" --name staging-passed --dir "$dir" 2>/dev/null \
+              && [ "$(cat "$dir/staging-passed.env")" = "$want" ]; then
+              echo "Staging run $run passed these images for $APP_VERSION."
+              exit 0
+            fi
+          done
+          echo "::error::no successful deploy.yml run on main passed staging's images for $APP_VERSION; not promoting."
+          exit 1
 
       - name: Remove SSH key
         if: always()

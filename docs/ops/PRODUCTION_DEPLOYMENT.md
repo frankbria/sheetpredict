@@ -16,10 +16,12 @@ Staging's side is in [STAGING_DEPLOYMENT_GUIDE.md](STAGING_DEPLOYMENT_GUIDE.md).
 The run:
 
 - **What staging runs:** reads `.deploy-images.env` on the staging box (the commit and the
-  two digests its last deploy started). Then it checks that a `deploy.yml` run on `main`
-  for that commit succeeded, which is what says those images passed staging's health
-  gate. A record from a hand deploy, a branch, or a failed gate has no such run, and
-  the promote stops.
+  two digests its last deploy started). Then it checks that a successful `deploy.yml` run
+  on `main` uploaded those exact three lines as its `staging-passed` artifact, which a
+  run does only after its health gate passes. A record from a hand deploy, a branch, a
+  run that skipped the deploy, or a re-run whose rebuilt images failed the gate has no
+  matching artifact, and the promote stops. The artifacts are kept 90 days, so a commit
+  staging passed longer ago than that is promoted by deploying it to staging again.
 - **Deploy to Production:** has the production box pull those two digests and start
   them with `scripts/deploy/deploy_images.sh`, the script staging uses. Then it applies
   the edge config and runs the same health gate as staging: `/health/ready`, the
@@ -37,6 +39,20 @@ Each deploy keeps the record it replaced as `.deploy-images.previous.env` in the
 directory, and keeps those two images on the box. A rollback deploys that record with
 the same script and health gate. Running `rollback` again goes forward again, because
 the rollback keeps the record it replaced in turn.
+
+Read these before rolling back:
+
+- **The record moves before the health gate.** The deploy records the new images as soon
+  as they start, then applies the edge config and runs the gate. After a red deploy,
+  production runs the new images and `previous` names the last good ones. One
+  `rollback` returns to them. A second `rollback` goes forward onto the images that just
+  failed, so check `.deploy-images.previous.env` before running it twice.
+- **A failed edge step stops the run before the gate.** The new images are running and
+  recorded, but unchecked. Fix the edge config (the log names the `nginx -t` error) and
+  re-run the promote, or roll back.
+- **Data changes aren't rolled back.** A rollback swaps images only. If the newer backend
+  changed stored documents or indexes, check that the older one still reads them before
+  rolling back across that change.
 
 By hand on the box, as the deploy user, in the deploy directory:
 
