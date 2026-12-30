@@ -22,10 +22,18 @@ The run:
   run that skipped the deploy, or a re-run whose rebuilt images failed the gate has no
   matching artifact, and the promote stops. The artifacts are kept 90 days, so a commit
   staging passed longer ago than that is promoted by deploying it to staging again.
-- **Deploy to Production:** has the production box pull those two digests and start
-  them with `scripts/deploy/deploy_images.sh`, the script staging uses. Then it applies
-  the edge config and runs the same health gate as staging: `/health/ready`, the
-  per-subsystem probe, and the frontend probe.
+- **Deploy to Production:** logs in to the production box over Tailscale SSH as the
+  unprivileged `deploy` user, writes the three lines to
+  `/var/lib/prod-deploy/sheetpredict/request`, and runs
+  `sudo -n /usr/local/sbin/prod-deploy-sheetpredict`. That root-owned wrapper (below)
+  checks the request, checks the commit is on `main`, has the box pull those two digests
+  and start them with `scripts/deploy/deploy_images.sh` (the script staging uses), and
+  runs the same health gate as staging: `/health/ready`, the per-subsystem probe, and the
+  frontend probe. Its exit code is the run's verdict.
+
+  A promote fails with "no matching artifact" right after a staging deploy whose gate
+  failed: staging's record then names images no run passed. Fix staging first, or
+  redeploy the last good commit to staging, then promote.
 
 There is no required reviewer: production changes go live without waiting on the owner
 (the owner's rule, 30 Dec 2026). The `Production` environment accepts deployments from
@@ -36,25 +44,25 @@ There is no required reviewer: production changes go live without waiting on the
 Actions → **Deploy (Production)** → Run workflow, branch `main`, mode `rollback`.
 
 Each deploy keeps the record it replaced as `.deploy-images.previous.env` in the deploy
-directory, and keeps those two images on the box. A rollback deploys that record with
-the same script and health gate. Running `rollback` again goes forward again, because
+directory, and keeps those two images on the box. A rollback names no images: the
+wrapper reads that record on the box and deploys it with the same script and health
+gate, so CI can never choose what production rolls back to. Running `rollback` again goes forward again, because
 the rollback keeps the record it replaced in turn.
 
 Read these before rolling back:
 
 - **The record moves before the health gate.** The deploy records the new images as soon
-  as they start, then applies the edge config and runs the gate. After a red deploy,
-  production runs the new images and `previous` names the last good ones. One
-  `rollback` returns to them. A second `rollback` goes forward onto the images that just
-  failed, so check `.deploy-images.previous.env` before running it twice.
-- **A failed edge step stops the run before the gate.** The new images are running and
-  recorded, but unchecked. Fix the edge config (the log names the `nginx -t` error) and
-  re-run the promote, or roll back.
+  as they start, then runs the gate. After a red deploy, production runs the new images
+  and `previous` names the last good ones. Roll back **once** to return to them. A second
+  `rollback` goes forward onto the images that just failed, so check
+  `.deploy-images.previous.env` before running it twice.
+- **The first deploy has no previous record.** A rollback then refuses before touching
+  anything.
 - **Data changes aren't rolled back.** A rollback swaps images only. If the newer backend
   changed stored documents or indexes, check that the older one still reads them before
   rolling back across that change.
 
-By hand on the box, as the deploy user, in the deploy directory:
+By hand on the box, as root, in `/opt/sheetpredict`:
 
 ```bash
 cat .deploy-images.env            # what runs now
@@ -68,31 +76,48 @@ every application setting. `.env.production.example` in the repo lists them. Exa
 one env file may be there: `compose.sh` and `deploy_images.sh` refuse a directory with
 none or with both, and the file's name decides `ENVIRONMENT`.
 
-**In GitHub,** the `Production` environment holds only the deploy credentials:
+**In GitHub,** the `Production` environment holds only what reaching the box needs:
 
-| Secret | What it is |
-| --- | --- |
-| `SSH_KEY` | Private key for `DEPLOY_USER` on `HOST`. |
-| `HOST` | The production box's bare tailnet machine name. |
-| `SSH_KNOWN_HOSTS` | The box's pinned host key, labelled with `HOST`. |
-| `DEPLOY_USER` | The account that runs the deploy. |
-| `DEPLOY_PATH` | The deploy directory (a checkout of this repository). |
+| Name | Kind | What it is |
+| --- | --- | --- |
+| `HOST` | secret | The production box's bare tailnet machine name. |
+| `SSH_KNOWN_HOSTS` | secret | The box's pinned host key, labelled with `HOST`. |
+| `DEPLOY_USER` | variable | `deploy`, the box's unprivileged deploy account. |
 
-`TS_OAUTH_CLIENT_ID` and `TS_OAUTH_SECRET` are repository secrets, shared with staging.
-The tailnet's ACL must let `tag:ci` reach the production box on port 22. A run with any
-production secret missing fails and names it, rather than skipping.
+There is no SSH key: Tailscale SSH authorizes the runner. `TS_OAUTH_CLIENT_ID` and
+`TS_OAUTH_SECRET` are repository secrets, shared with staging, and the tailnet policy
+must let `tag:ci` SSH to the production box as `deploy`. A run with any of these missing
+fails and names it, rather than skipping.
 
-## Edge config
+## The box's side (installed once by an operator)
 
-The deploy renders `nginx-staging.conf`, the one template both environments use, from
-`NGINX_SERVER_NAME` and `NGINX_CERT_DIR` in `.env.production`. It installs the result as
-`/etc/nginx/sites-available/sheetpredict-production.conf`. A failed `nginx -t` restores
-the previous file and fails the run. The template's robots map makes
-`www.sheetpredict.app` the only indexable host.
+The production box is shared with other businesses, so CI never gets root or the
+docker group there. Its only privileged act is one root-owned wrapper, run with no
+arguments. The wrapper fixes the deploy directory (`/opt/sheetpredict`), the image
+names and the health checks, reads its request with `deploy`'s privileges, and runs
+only scripts from a commit GitHub reports is on `main`. CI uploads no file to run.
 
-The box's nginx serves other sites too. The deploy touches only that one site file and
-its link in `sites-enabled`, and reloads nginx only after `nginx -t` passes. So
-`DEPLOY_USER` must be able to write that file, run `nginx -t` and reload nginx.
+As root, from a checkout of a commit on `main`:
+
+```bash
+install -o root -g root -m 0755 scripts/deploy/prod-deploy-sheetpredict /usr/local/sbin/
+install -d -o root -g root -m 0755 /var/lib/prod-deploy/sheetpredict
+# in the box's sudoers file for deploy, beside the other apps' lines:
+deploy ALL=(root) NOPASSWD: /usr/local/sbin/prod-deploy-sheetpredict ""
+```
+
+`/opt/sheetpredict` is a root-owned clone of this repository holding `.env.production`.
+A change to the wrapper takes effect only when an operator installs it again.
+
+**Edge config.** The nginx site is installed once by hand, not by the deploy:
+render `nginx-staging.conf` (the template both environments use) with
+`scripts/deploy/apply_nginx_conf.sh`, `NGINX_ENV_FILE=.env.production` and
+`NGINX_TARGET=/etc/nginx/sites-available/sheetpredict-production.conf`, as root. It
+runs `nginx -t` and restores the previous file on failure. The template's robots map
+makes `www.sheetpredict.app` the only indexable host. The box's nginx serves other
+sites: touch only that site file and its link, and check the other sites still answer
+after the reload. The script writes nothing while `NGINX_SERVER_NAME` is blank, so set
+it in `.env.production` once the certificate exists, then run it.
 
 ## Ports
 
