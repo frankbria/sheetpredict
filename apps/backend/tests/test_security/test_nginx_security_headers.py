@@ -87,7 +87,7 @@ def test_the_policy_allows_what_the_app_loads():
     assert "https://plausible.io" in policy["connect-src"]
     assert "https://*.sentry.io" in policy["connect-src"]
     # NextAuth's sign-in forms redirect to the providers.
-    assert {"https://accounts.google.com", "https://github.com"} <= set(
+    assert {"https://accounts.google.com", "https://github.com", "https://login.microsoftonline.com"} <= set(
         policy["form-action"]
     )
     assert policy["object-src"] == ["'none'"]

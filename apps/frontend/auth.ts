@@ -4,12 +4,18 @@ import NextAuth from "next-auth"
 import { MongoDBAdapter } from "@auth/mongodb-adapter"
 import GoogleProvider from "next-auth/providers/google"
 import GitHubProvider from "next-auth/providers/github"
+import MicrosoftEntraID from "next-auth/providers/microsoft-entra-id"
 import CredentialsProvider from "next-auth/providers/credentials"
 import client from "./lib/db"
 import { mintApiToken } from "./lib/api-token"
-import { isSignInAllowed, signupModeWarning } from "./lib/invite-allowlist"
+import { signInDecision, signupModeWarning } from "./lib/invite-allowlist"
 import { isAdminEmail } from "./lib/admin-allowlist"
-import { assertAuthConfig, assertDatabaseConfig, githubSignInEnabled } from "./lib/auth-config"
+import {
+  assertAuthConfig,
+  assertDatabaseConfig,
+  githubSignInEnabled,
+  microsoftSignInEnabled,
+} from "./lib/auth-config"
 import { resolveExtraTestIdentity } from "./lib/test-credentials"
 import { recordAccountCreated } from "./lib/product-events"
 import { recordVerifiedEmail } from "./lib/verified-email"
@@ -67,7 +73,7 @@ if (isDevelopment || process.env.NODE_ENV === 'test') {
   )
 }
 
-// Google always; GitHub only where this deployment offers it (production runs Google only).
+// Google always; GitHub and Microsoft only where this deployment offers them.
 providers.push(
   GoogleProvider({
     clientId: process.env.GOOGLE_CLIENT_ID || 'dummy-client-id',
@@ -79,6 +85,21 @@ if (githubSignInEnabled()) {
     GitHubProvider({
       clientId: process.env.GITHUB_ID || 'dummy-client-id',
       clientSecret: process.env.GITHUB_SECRET || 'dummy-client-secret',
+    }),
+  )
+}
+// Microsoft (#1300): the `common` issuer, so work, school and personal accounts all
+// sign in. Any tenant can put any address in the email claim, so signInDecision
+// accepts a Microsoft address only with the `xms_edov` claim (domain owner verified)
+// and refuses the sign-in otherwise. Never link accounts by email here
+// (`allowDangerousEmailAccountLinking`): the same address on another provider gets
+// OAuthAccountNotLinked, which the sign-in page explains.
+if (microsoftSignInEnabled()) {
+  providers.push(
+    MicrosoftEntraID({
+      clientId: process.env.MICROSOFT_CLIENT_ID || 'dummy-client-id',
+      clientSecret: process.env.MICROSOFT_CLIENT_SECRET || 'dummy-client-secret',
+      issuer: 'https://login.microsoftonline.com/common/v2.0',
     }),
   )
 }
@@ -153,14 +174,15 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       }
       return session
     },
-    async signIn({ user, account }) {
+    async signIn({ user, account, profile }) {
       // Signup gate (#261, #768). Runs server-side in NextAuth, so a rejected
       // user never gets a session or a minted API token — the primary control;
       // the FastAPI backend mirrors it as defense-in-depth. Returning false
       // redirects to /auth/error?error=AccessDenied. SIGNUP_MODE decides:
       // `open` admits everyone, `invite` only INVITE_ALLOWLIST emails; unset in
-      // production is `invite` (see lib/invite-allowlist.ts).
-      return isSignInAllowed(account?.provider, user?.email)
+      // production is `invite` (see lib/invite-allowlist.ts). A sign-in that
+      // brought no trusted email address is refused first, with its own message.
+      return signInDecision(account?.provider, user?.email, profile)
     },
   },
   events: {

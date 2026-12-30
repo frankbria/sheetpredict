@@ -249,6 +249,9 @@ services:
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
       GITHUB_ID: ${GITHUB_ID}
       GITHUB_SECRET: ${GITHUB_SECRET}
+      # Microsoft (Entra ID) sign-in (#1300): optional, offered only when both are set.
+      MICROSOFT_CLIENT_ID: ${MICROSOFT_CLIENT_ID:-}
+      MICROSOFT_CLIENT_SECRET: ${MICROSOFT_CLIENT_SECRET:-}
       # CORS allowlist for the Next.js page middleware (middleware.ts). Empty ⇒
       # no cross-origin Origin is echoed (same-origin needs no ACAO).
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS}

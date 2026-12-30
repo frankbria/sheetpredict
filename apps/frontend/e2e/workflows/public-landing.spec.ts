@@ -60,6 +60,19 @@ test.describe('landing page is public (#766)', () => {
     }
   });
 
+  // #1300: the dev server offers every provider (production only those with both
+  // halves set). The registered list and the page's buttons must agree.
+  test('sign-in offers Google, GitHub and Microsoft, and NextAuth lists all three @smoke', async ({ page, request }) => {
+    const response = await request.get('/api/auth/providers');
+    expect(response.status()).toBe(200);
+    const providers = await response.json();
+    expect(Object.keys(providers)).toEqual(expect.arrayContaining(['google', 'github', 'microsoft-entra-id']));
+    await page.goto('/auth/signin');
+    for (const name of ['Google', 'GitHub', 'Microsoft']) {
+      await expect(page.getByRole('button', { name: `Continue with ${name}` })).toBeVisible();
+    }
+  });
+
   test('the sign-in wall still stands behind it @smoke', async ({ request }) => {
     const response = await request.get('/dashboard', { headers: html, maxRedirects: 0 });
     expect(response.status()).toBe(307);

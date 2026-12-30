@@ -1,4 +1,4 @@
-// frontend/app/auth/signin/SignInForm.tsx: the sign-in form; page.tsx decides showGithub per request.
+// frontend/app/auth/signin/SignInForm.tsx: the sign-in form; page.tsx decides showGithub and showMicrosoft per request.
 
 'use client';
 
@@ -11,7 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { HugeiconsIcon } from "@/components/ui/icon";
-import { Loading03Icon, Mail01Icon } from "@hugeicons/core-free-icons";
+import { Loading03Icon, Mail01Icon, MicrosoftIcon } from "@hugeicons/core-free-icons";
 import { SiGithub, SiGoogle } from "@icons-pack/react-simple-icons";
 import Link from "next/link";
 import { sanitizeCallbackUrl } from "@/lib/safe-redirect";
@@ -21,6 +21,10 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 // parameter is caller-controlled, so it only ever selects one of these strings.
 // A Map, not an object: `obj['__proto__']` finds an inherited member, not a miss.
 const SIGN_IN_ERRORS = new Map([
+  [
+    'NoEmail',
+    'That account did not share a verified email address with us, so we cannot sign you in with it. Try another sign-in method.',
+  ],
   [
     'OAuthAccountNotLinked',
     'This email is already registered with a different sign-in method. Sign in with the provider you used the first time.',
@@ -37,7 +41,7 @@ function SignInError(props: { code: string | null }) {
   );
 }
 
-export default function SignInForm({ showGithub }: { showGithub: boolean }) {
+export default function SignInForm({ showGithub, showMicrosoft }: { showGithub: boolean; showMicrosoft: boolean }) {
   const { status } = useSession();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -165,6 +169,17 @@ export default function SignInForm({ showGithub }: { showGithub: boolean }) {
             >
               <SiGithub title="GitHub" className="w-5 h-5" />
               Continue with GitHub
+            </Button>
+          )}
+
+          {showMicrosoft && (
+            <Button
+              onClick={() => signIn('microsoft-entra-id', { callbackUrl })}
+              className="w-full flex items-center justify-center gap-2"
+              variant="outline"
+            >
+              <HugeiconsIcon icon={MicrosoftIcon} className="w-5 h-5" />
+              Continue with Microsoft
             </Button>
           )}
 

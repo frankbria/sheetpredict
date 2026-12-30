@@ -60,7 +60,7 @@ export function signupMode(env: SignupEnv = process.env): SignupMode {
 export function signupModeWarning(env: SignupEnv = process.env): string | null {
   if (env.NODE_ENV !== 'production') return null;
   if (signupMode(env) === 'open') {
-    return '[auth] Signup mode: OPEN — any Google/GitHub account may sign up (SIGNUP_MODE=open)';
+    return '[auth] Signup mode: OPEN — any Google, GitHub or Microsoft account may sign up (SIGNUP_MODE=open)';
   }
   if (parseAllowlist(env.INVITE_ALLOWLIST).size === 0) {
     return '[auth] Signup mode: invite, and INVITE_ALLOWLIST is empty: nobody can sign in';
@@ -86,4 +86,55 @@ export function isSignInAllowed(
   if (signupMode(env) === 'open') return true;
   if (provider === 'credentials' || !email) return false;
   return parseAllowlist(env.INVITE_ALLOWLIST).has(email.trim().toLowerCase());
+}
+
+/** Where a sign-in that brought no email address is sent: the sign-in page explains it. */
+export const NO_EMAIL_SIGN_IN = '/auth/signin?error=NoEmail';
+
+/** The provider id of Microsoft Entra ID sign-in (#1300). */
+export const MICROSOFT_PROVIDER = 'microsoft-entra-id';
+
+/**
+ * The address a sign-in may be known by, or null.
+ *
+ * Google and GitHub vouch for the address they send. Microsoft does not: with the
+ * multi-tenant `common` issuer, any tenant's admin can set a user's email to any
+ * address (the "nOAuth" pattern), which would then pass the invite and admin lists.
+ * So a Microsoft address counts only when it is the token's `email` claim and the
+ * `xms_edov` claim ("email domain owner verified", an optional claim the app
+ * registration must request) is `true`. Without both, Microsoft gives no address.
+ */
+export function trustedEmail(
+  provider: string | null | undefined,
+  email: string | null | undefined,
+  profile: unknown,
+): string | null {
+  const address = email?.trim();
+  if (!address) return null;
+  if (provider !== MICROSOFT_PROVIDER) return address;
+  const claims = profile && typeof profile === 'object' ? (profile as Record<string, unknown>) : {};
+  // `xms_edov` vouches for the `email` claim only, so the address must be that claim
+  // (never `preferred_username` or the UPN), and the one the account will store. The
+  // claim is a JSON boolean; nothing else counts.
+  const claimed = typeof claims.email === 'string' ? claims.email.trim() : '';
+  return claims.xms_edov === true && claimed.toLowerCase() === address.toLowerCase() ? address : null;
+}
+
+/**
+ * The `signIn` callback's answer: refuse a sign-in without an address it can be
+ * known by (`trustedEmail`), then apply the signup gate.
+ *
+ * An account needs an address (the invite and admin lists, receipts and job emails
+ * all go by it). Even open mode must not create an account without a trusted one.
+ * The redirect, not `false`, so the person is told why, not shown "Opening soon".
+ */
+export function signInDecision(
+  provider: string | null | undefined,
+  email: string | null | undefined,
+  profile: unknown,
+  env: SignupEnv = process.env,
+): boolean | string {
+  const address = trustedEmail(provider, email, profile);
+  if (!address) return NO_EMAIL_SIGN_IN;
+  return isSignInAllowed(provider, address, env);
 }

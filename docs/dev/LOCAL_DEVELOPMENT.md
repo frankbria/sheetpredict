@@ -89,9 +89,10 @@ cd apps/frontend && npm run dev
 
 `next dev` runs with `NODE_ENV=development`, which enables a credentials provider: sign
 in as `test@narrativeml.com` / `test-password-123` (override with `TEST_USER_EMAIL` /
-`TEST_USER_PASSWORD`). Google and GitHub sign-in need real OAuth apps
-(`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `GITHUB_ID`/`GITHUB_SECRET`) with callback
-URLs `http://localhost:3000/api/auth/callback/google` and `.../github`.
+`TEST_USER_PASSWORD`). Google, GitHub and Microsoft sign-in need real OAuth apps
+(`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `GITHUB_ID`/`GITHUB_SECRET`,
+`MICROSOFT_CLIENT_ID`/`MICROSOFT_CLIENT_SECRET`) with callback URLs
+`http://localhost:3000/api/auth/callback/google`, `.../github` and `.../microsoft-entra-id`.
 
 With `SKIP_AUTH=true` the backend ignores who signed in. To exercise real per-user auth
 locally, set `SKIP_AUTH=false` in the backend `.env`; the backend then verifies the token

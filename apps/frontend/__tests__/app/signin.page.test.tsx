@@ -90,6 +90,14 @@ describe('SignInPage sign-in errors', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/different sign-in method/i);
   });
 
+  // #1300: Microsoft leaves out an address whose domain is unverified; auth.ts
+  // refuses that sign-in and sends it here.
+  it('explains a sign-in that brought no email address', () => {
+    search = new URLSearchParams({ error: 'NoEmail' });
+    render(<SignInPage />);
+    expect(screen.getByRole('alert')).toHaveTextContent(/did not share a verified email address/i);
+  });
+
   it('shows a generic message for any other error, never the raw parameter', () => {
     search = new URLSearchParams({ error: '<b>SomethingElse</b>' });
     render(<SignInPage />);
@@ -128,9 +136,32 @@ describe('SignInPage providers', () => {
     jest.restoreAllMocks();
   });
 
-  it('offers GitHub where the server has it (development and test)', () => {
+  it('offers GitHub and Microsoft where the server has them (development and test)', () => {
     render(<SignInPage />);
     expect(screen.getByRole('button', { name: /Continue with GitHub/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Continue with Microsoft/i })).toBeInTheDocument();
+  });
+
+  it('signs in with the Microsoft Entra ID provider and the sanitized callback', () => {
+    search = new URLSearchParams({ callbackUrl: 'https://evil.example' });
+    render(<SignInPage />);
+    fireEvent.click(screen.getByRole('button', { name: /Continue with Microsoft/i }));
+    expect(mockSignIn).toHaveBeenCalledWith('microsoft-entra-id', { callbackUrl: '/upload' });
+  });
+
+  it('offers Microsoft in production only where the server has the pair', () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'production',
+      MICROSOFT_CLIENT_ID: 'id',
+      MICROSOFT_CLIENT_SECRET: '',
+    });
+    const { unmount } = render(<SignInPage />);
+    expect(screen.queryByRole('button', { name: /Continue with Microsoft/i })).toBeNull();
+    unmount();
+    jest.replaceProperty(process, 'env', { ...process.env, MICROSOFT_CLIENT_SECRET: 'secret' });
+    render(<SignInPage />);
+    expect(screen.getByRole('button', { name: /Continue with Microsoft/i })).toBeInTheDocument();
   });
 
   it('offers Google alone where the server has no GitHub pair', () => {
@@ -139,9 +170,12 @@ describe('SignInPage providers', () => {
       NODE_ENV: 'production',
       GITHUB_ID: '',
       GITHUB_SECRET: '',
+      MICROSOFT_CLIENT_ID: '',
+      MICROSOFT_CLIENT_SECRET: '',
     });
     render(<SignInPage />);
     expect(screen.getByRole('button', { name: /Continue with Google/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Continue with GitHub/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Continue with Microsoft/i })).toBeNull();
   });
 });

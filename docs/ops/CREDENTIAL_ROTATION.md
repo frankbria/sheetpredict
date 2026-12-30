@@ -36,6 +36,7 @@ fails if compose interpolates a secret this table does not name.
 | `NEXTAUTH_SECRET` | yes | yes | | `ARTIFACT_SIGNING_KEY` fallback — read `docs/ops/ARTIFACT_INTEGRITY.md` **before** rotating | rotating invalidates every session and, unless the signing key is pinned, every signed model artifact. `docker-compose.deploy.yml` does not pass `ARTIFACT_SIGNING_KEY` today, so on staging it cannot be pinned without adding it there first |
 | `GOOGLE_CLIENT_SECRET` (`GOOGLE_CLIENT_ID`) | | yes | | Google Cloud console — redirect URI must still match `NEXTAUTH_URL` | |
 | `GITHUB_SECRET` (`GITHUB_ID`) | | yes | | GitHub OAuth app | |
+| `MICROSOFT_CLIENT_SECRET` (`MICROSOFT_CLIENT_ID`) | | yes | | Microsoft Entra admin center → App registrations → SheetPredict → Certificates & secrets (a secret expires: note its date) | optional; set both or neither, or the frontend refuses to start. An expired secret fails only Microsoft sign-in |
 | `STRIPE_SECRET_KEY` | yes | | | Stripe dashboard | |
 | `STRIPE_WEBHOOK_SECRET` | yes | | | Stripe dashboard → the webhook endpoint's signing secret | a trailing newline mismatches every signature (#457) |
 | `RESEND_API_KEY` | yes | | | Resend dashboard → API Keys (sending access is enough) | optional; with it or `EMAIL_FROM` unset no job mail is sent and the startup log says so (`Email:`). A dead key fails each send quietly: jobs are unaffected and the log reads `Email not sent: HTTPStatusError` (#494) |
