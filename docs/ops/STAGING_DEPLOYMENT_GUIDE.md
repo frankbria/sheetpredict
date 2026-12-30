@@ -109,7 +109,7 @@ chmod 600 .env.staging
 - `NEXTAUTH_URL`: `https://<host>`
 - `ALLOWED_ORIGINS`: frontend page-middleware CORS allowlist; may be empty
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_ID`, `GITHUB_SECRET`
-- `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` (optional, both or neither; redirect URI `https://<host>/api/auth/callback/microsoft-entra-id`)
+- `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` (optional, both or neither; redirect URI `https://<host>/api/auth/callback/microsoft-entra-id`; the registration must add the optional ID-token claim `xms_edov`, or every Microsoft sign-in is refused)
 - `NGINX_SERVER_NAME`: set only once the certificate exists (Steps 6 and 7)
 
 **Optional:** `ADMIN_EMAILS` (unset = nobody is admin), `NEXT_PUBLIC_INVITE_REQUEST_URL`,

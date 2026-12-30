@@ -89,8 +89,9 @@ if (githubSignInEnabled()) {
   )
 }
 // Microsoft (#1300): the `common` issuer, so work, school and personal accounts all
-// sign in. Microsoft leaves the email claim out when its domain is not verified, and
-// signInDecision refuses a sign-in without one. Never link accounts by email here
+// sign in. Any tenant can put any address in the email claim, so signInDecision
+// accepts a Microsoft address only with the `xms_edov` claim (domain owner verified)
+// and refuses the sign-in otherwise. Never link accounts by email here
 // (`allowDangerousEmailAccountLinking`): the same address on another provider gets
 // OAuthAccountNotLinked, which the sign-in page explains.
 if (microsoftSignInEnabled()) {
@@ -173,15 +174,15 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       }
       return session
     },
-    async signIn({ user, account }) {
+    async signIn({ user, account, profile }) {
       // Signup gate (#261, #768). Runs server-side in NextAuth, so a rejected
       // user never gets a session or a minted API token — the primary control;
       // the FastAPI backend mirrors it as defense-in-depth. Returning false
       // redirects to /auth/error?error=AccessDenied. SIGNUP_MODE decides:
       // `open` admits everyone, `invite` only INVITE_ALLOWLIST emails; unset in
       // production is `invite` (see lib/invite-allowlist.ts). A sign-in that
-      // brought no email address is refused first, with its own message.
-      return signInDecision(account?.provider, user?.email)
+      // brought no trusted email address is refused first, with its own message.
+      return signInDecision(account?.provider, user?.email, profile)
     },
   },
   events: {

@@ -91,20 +91,46 @@ export function isSignInAllowed(
 /** Where a sign-in that brought no email address is sent: the sign-in page explains it. */
 export const NO_EMAIL_SIGN_IN = '/auth/signin?error=NoEmail';
 
+/** The provider id of Microsoft Entra ID sign-in (#1300). */
+export const MICROSOFT_PROVIDER = 'microsoft-entra-id';
+
 /**
- * The `signIn` callback's answer: refuse a sign-in that brought no email address,
- * then apply the signup gate.
+ * The address a sign-in may be known by, or null.
+ *
+ * Google and GitHub vouch for the address they send. Microsoft does not: with the
+ * multi-tenant `common` issuer, any tenant's admin can set a user's email to any
+ * address (the "nOAuth" pattern), which would then pass the invite and admin lists.
+ * So a Microsoft address counts only when the token's `xms_edov` claim ("email
+ * domain owner verified", an optional claim the app registration must request)
+ * says Microsoft verified its domain. Without the claim, Microsoft gives no address.
+ */
+export function trustedEmail(
+  provider: string | null | undefined,
+  email: string | null | undefined,
+  profile: unknown,
+): string | null {
+  const address = email?.trim();
+  if (!address) return null;
+  if (provider !== MICROSOFT_PROVIDER) return address;
+  const edov = profile && typeof profile === 'object' ? (profile as Record<string, unknown>).xms_edov : undefined;
+  return edov === true || edov === 1 || edov === 'true' || edov === '1' ? address : null;
+}
+
+/**
+ * The `signIn` callback's answer: refuse a sign-in without an address it can be
+ * known by (`trustedEmail`), then apply the signup gate.
  *
  * An account needs an address (the invite and admin lists, receipts and job emails
- * all go by it), and Microsoft leaves the address out of the token when its domain
- * is not verified (#1300). Even open mode must not create an account without one.
+ * all go by it). Even open mode must not create an account without a trusted one.
  * The redirect, not `false`, so the person is told why, not shown "Opening soon".
  */
 export function signInDecision(
   provider: string | null | undefined,
   email: string | null | undefined,
+  profile: unknown,
   env: SignupEnv = process.env,
 ): boolean | string {
-  if (!email?.trim()) return NO_EMAIL_SIGN_IN;
-  return isSignInAllowed(provider, email, env);
+  const address = trustedEmail(provider, email, profile);
+  if (!address) return NO_EMAIL_SIGN_IN;
+  return isSignInAllowed(provider, address, env);
 }

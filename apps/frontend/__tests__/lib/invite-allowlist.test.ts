@@ -11,6 +11,8 @@ import {
   isSignInAllowed,
   signupModeWarning,
   signInDecision,
+  trustedEmail,
+  MICROSOFT_PROVIDER,
   NO_EMAIL_SIGN_IN,
 } from '@/lib/invite-allowlist';
 
@@ -106,15 +108,50 @@ describe('isSignInAllowed', () => {
 });
 
 // #880: invite mode with nobody on the list admits nobody, and the startup log says so.
-// #1300: Microsoft leaves the email claim out when its domain is unverified. An
-// account is never made without an address, in either mode, and the person is told why.
+// #1300: an account is never made without an address it can be known by. Microsoft's
+// email claim can be set to anything by a tenant admin, so it counts only with the
+// xms_edov (email domain owner verified) claim; in either mode, the person is told why.
+describe('trustedEmail', () => {
+  it('takes Google and GitHub addresses as sent, trimmed', () => {
+    expect(trustedEmail('google', ' alice@example.com ', {})).toBe('alice@example.com');
+    expect(trustedEmail('github', 'alice@example.com', undefined)).toBe('alice@example.com');
+  });
+
+  it.each([true, 1, 'true', '1'])('takes a Microsoft address whose domain Microsoft verified (xms_edov %p)', (edov) => {
+    expect(trustedEmail(MICROSOFT_PROVIDER, 'alice@uni.example', { xms_edov: edov })).toBe('alice@uni.example');
+  });
+
+  it.each([
+    ['no claim', {}],
+    ['false', { xms_edov: false }],
+    ['0', { xms_edov: 0 }],
+    ['"false"', { xms_edov: 'false' }],
+    ['no profile', undefined],
+    ['a non-object profile', 'xms_edov'],
+  ])('refuses a Microsoft address with %s', (_label, profile) => {
+    expect(trustedEmail(MICROSOFT_PROVIDER, 'admin@example.com', profile)).toBeNull();
+  });
+
+  it.each([undefined, null, '', '   '])('has no address when none came (%p)', (email) => {
+    expect(trustedEmail('google', email, {})).toBeNull();
+    expect(trustedEmail(MICROSOFT_PROVIDER, email, { xms_edov: true })).toBeNull();
+  });
+});
+
 describe('signInDecision', () => {
   const invite = { SIGNUP_MODE: 'invite', INVITE_ALLOWLIST: 'alice@example.com', NODE_ENV: 'production' };
   const open = { SIGNUP_MODE: 'open', NODE_ENV: 'production' };
+  const verified = { xms_edov: true };
 
   it.each([undefined, null, '', '   '])('sends a sign-in with no address (%p) to the explanation, even in open mode', (email) => {
-    expect(signInDecision('microsoft-entra-id', email, open)).toBe(NO_EMAIL_SIGN_IN);
-    expect(signInDecision('microsoft-entra-id', email, invite)).toBe(NO_EMAIL_SIGN_IN);
+    expect(signInDecision(MICROSOFT_PROVIDER, email, verified, open)).toBe(NO_EMAIL_SIGN_IN);
+    expect(signInDecision('google', email, {}, invite)).toBe(NO_EMAIL_SIGN_IN);
+  });
+
+  // The nOAuth case: an invited (or admin) address set by another tenant's admin.
+  it('refuses an unverified Microsoft address even when it is on the invite list', () => {
+    expect(signInDecision(MICROSOFT_PROVIDER, 'alice@example.com', {}, invite)).toBe(NO_EMAIL_SIGN_IN);
+    expect(signInDecision(MICROSOFT_PROVIDER, 'alice@example.com', { xms_edov: false }, open)).toBe(NO_EMAIL_SIGN_IN);
   });
 
   it('points at the sign-in page with the NoEmail error', () => {
@@ -122,10 +159,11 @@ describe('signInDecision', () => {
   });
 
   it('otherwise applies the signup gate unchanged', () => {
-    expect(signInDecision('microsoft-entra-id', 'alice@example.com', invite)).toBe(true);
-    expect(signInDecision('microsoft-entra-id', 'eve@example.com', invite)).toBe(false);
-    expect(signInDecision('microsoft-entra-id', 'eve@example.com', open)).toBe(true);
-    expect(signInDecision('credentials', 'alice@example.com', invite)).toBe(false);
+    expect(signInDecision(MICROSOFT_PROVIDER, 'alice@example.com', verified, invite)).toBe(true);
+    expect(signInDecision(MICROSOFT_PROVIDER, 'eve@example.com', verified, invite)).toBe(false);
+    expect(signInDecision(MICROSOFT_PROVIDER, 'eve@example.com', verified, open)).toBe(true);
+    expect(signInDecision('google', 'alice@example.com', {}, invite)).toBe(true);
+    expect(signInDecision('credentials', 'alice@example.com', {}, invite)).toBe(false);
   });
 });
 
