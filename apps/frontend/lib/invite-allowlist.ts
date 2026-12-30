@@ -100,9 +100,9 @@ export const MICROSOFT_PROVIDER = 'microsoft-entra-id';
  * Google and GitHub vouch for the address they send. Microsoft does not: with the
  * multi-tenant `common` issuer, any tenant's admin can set a user's email to any
  * address (the "nOAuth" pattern), which would then pass the invite and admin lists.
- * So a Microsoft address counts only when the token's `xms_edov` claim ("email
- * domain owner verified", an optional claim the app registration must request)
- * says Microsoft verified its domain. Without the claim, Microsoft gives no address.
+ * So a Microsoft address counts only when it is the token's `email` claim and the
+ * `xms_edov` claim ("email domain owner verified", an optional claim the app
+ * registration must request) is `true`. Without both, Microsoft gives no address.
  */
 export function trustedEmail(
   provider: string | null | undefined,
@@ -112,8 +112,12 @@ export function trustedEmail(
   const address = email?.trim();
   if (!address) return null;
   if (provider !== MICROSOFT_PROVIDER) return address;
-  const edov = profile && typeof profile === 'object' ? (profile as Record<string, unknown>).xms_edov : undefined;
-  return edov === true || edov === 1 || edov === 'true' || edov === '1' ? address : null;
+  const claims = profile && typeof profile === 'object' ? (profile as Record<string, unknown>) : {};
+  // `xms_edov` vouches for the `email` claim only, so the address must be that claim
+  // (never `preferred_username` or the UPN), and the one the account will store. The
+  // claim is a JSON boolean; nothing else counts.
+  const claimed = typeof claims.email === 'string' ? claims.email.trim() : '';
+  return claims.xms_edov === true && claimed.toLowerCase() === address.toLowerCase() ? address : null;
 }
 
 /**
