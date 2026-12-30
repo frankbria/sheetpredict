@@ -110,8 +110,11 @@ deploy ALL=(root) NOPASSWD: /usr/local/sbin/prod-deploy-sheetpredict ""
 ```
 
 The wrapper empties the request as soon as it reads it, so each request is used once.
-It asks GitHub's compare API without a token (60 calls an hour per address), and
-refuses the deploy when GitHub can't answer. Its exit code is the run's verdict:
+A refused request needs a new workflow run. For a promote, the wrapper asks GitHub's
+compare API without a token (60 calls an hour per address) and refuses when GitHub
+can't answer. A rollback asks nothing: its commit comes from the box's own record and
+was on `main` when it was deployed. `/opt/sheetpredict` and its `scripts/deploy` must
+be root-owned and not group- or world-writable, or the wrapper runs nothing. Its exit code is the run's verdict:
 
 | Exit | Meaning |
 | --- | --- |

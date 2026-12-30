@@ -24,10 +24,11 @@
 # throwaway docker config, removed on exit. The nginx site is installed by an operator, never here.
 #
 # A request is used once: the wrapper empties the file as soon as it has read it, so a request CI
-# did not write afresh is refused. A rollback reads the live checkout's own read_record.sh, which is
+# did not write afresh is refused, and a refused request needs a new workflow run. A rollback reads the live checkout's own read_record.sh, which is
 # the tree the last deploy checked out (on main when it was deployed).
-# GitHub's compare API is asked without a token (60 calls an hour per address); when it can't answer,
-# the deploy is refused, never waved through.
+# GitHub's compare API is asked without a token (60 calls an hour per address), for a promote only;
+# when it can't answer, the promote is refused, never waved through. The live checkout must be
+# root-owned and not group- or world-writable, or nothing runs.
 #
 # Exit: 0 deployed and healthy; 1 refused, nothing changed; 3 another SheetPredict deploy is running;
 # 4 deployed but the health gate failed (the new images run, unchecked: roll back once, or fix forward).
@@ -86,6 +87,17 @@ read_previous() {
   check_images
 }
 
+# Root runs scripts from the live checkout, so nobody else may be able to change them: the tree and
+# its deploy scripts root-owned, and not writable by group or others.
+require_root_owned_tree() {
+  local path
+  for path in "$LIVE_DIR" "$LIVE_DIR/scripts" "$LIVE_DIR/scripts/deploy" "$LIVE_DIR"/scripts/deploy/*.sh; do
+    [[ -e $path && ! -L $path ]] || die "$path is missing or a link"
+    [[ "$(stat -c '%U' "$path")" == root ]] || die "$path is not owned by root"
+    (( (8#$(stat -c '%a' "$path") & 8#022) == 0 )) || die "$path is writable by group or others"
+  done
+}
+
 # Only a commit on main may be checked out and run as root.
 require_on_main() {
   local status
@@ -136,9 +148,11 @@ run_deploy() {
     || die "cannot read the request file"
   # Used once: emptied now (owner and mode kept), so it can never be replayed.
   : >"$request_file"
+  require_root_owned_tree
   parse_request <<<"$request"
-  [[ $MODE == promote ]] || read_previous
-  require_on_main
+  # A promote's commit must be on main. A rollback's was, when it was deployed: it comes from the
+  # box's own record, so it needs no answer from GitHub (whose limit the box shares) in an incident.
+  if [[ $MODE == promote ]]; then require_on_main; else read_previous; fi
 
   local registry_user registry_token
   IFS= read -r -t 15 registry_user || true
@@ -150,10 +164,11 @@ run_deploy() {
   env -i PATH="$PATH" HOME=/root LANG=C.UTF-8 DEPLOY_PATH="$LIVE_DIR" APP_VERSION="$APP_VERSION" \
     BACKEND_IMAGE="$BACKEND_IMAGE" FRONTEND_IMAGE="$FRONTEND_IMAGE" \
     REGISTRY_USER="$registry_user" REGISTRY_TOKEN="$registry_token" \
-    bash "$LIVE_DIR/scripts/deploy/deploy_images.sh" </dev/null
+    bash "$LIVE_DIR/scripts/deploy/deploy_images.sh" </dev/null 9>&-
   unset registry_token
 
-  if ! health_gate; then
+  # The lock's descriptor stays with this process; no container or probe inherits it.
+  if ! health_gate 9>&-; then
     # What a failed gate looks like from inside, without a login: container state and an
     # exception-class histogram, never raw log lines.
     DEPLOY_PATH=$LIVE_DIR bash "$LIVE_DIR/scripts/deploy/backend_state.sh" </dev/null || true

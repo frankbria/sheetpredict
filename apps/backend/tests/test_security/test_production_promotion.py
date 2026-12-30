@@ -340,7 +340,7 @@ def test_the_wrapper_fixes_where_and_what_it_deploys():
         assert fixed in text
     # Only a merged commit's scripts run as root.
     assert "compare/$APP_VERSION...main" in text
-    assert text.index("require_on_main\n") < text.index('deploy_images.sh" </dev/null')
+    assert text.index("then require_on_main;") < text.index('deploy_images.sh" </dev/null')
     # Nothing from the caller's environment survives into the deploy.
     assert "exec /usr/bin/env -i PROD_DEPLOY_CLEAN=1" in text
     assert "(( $# == 0 )) || die" in text
@@ -416,3 +416,39 @@ def test_a_request_is_used_once_and_a_failed_gate_has_its_own_exit():
     assert read < emptied < text.index("parse_request <<<")
     assert "scripts/deploy/backend_state.sh" in text
     assert 'one rollback returns to the previous record)" 4' in text
+
+
+def test_the_wrapper_refuses_a_live_tree_root_does_not_own(tmp_path):
+    """Root runs the live checkout's scripts, so a tree anyone else owns runs nothing."""
+    deploy = tmp_path / "scripts" / "deploy"
+    deploy.mkdir(parents=True)
+    (deploy / "deploy_images.sh").write_text("#!/bin/bash\n")
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'source "{WRAPPER}"; LIVE_DIR="{tmp_path}"; require_root_owned_tree',
+        ],
+        env={"PATH": os.environ["PATH"]},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert os.getuid() != 0, "run as root, this test proves nothing"
+    assert result.returncode == 1
+    assert f"{tmp_path} is not owned by root" in result.stderr
+
+
+def test_only_a_promote_asks_github_and_the_tree_is_checked_first():
+    text = WRAPPER.read_text()
+    run = text[text.index("run_deploy() {") :]
+
+    assert run.index("require_root_owned_tree") < run.index("parse_request <<<")
+    assert (
+        "if [[ $MODE == promote ]]; then require_on_main; else read_previous; fi" in run
+    )
+    # Nothing the deploy starts inherits the lock's descriptor.
+    assert 'deploy_images.sh" </dev/null 9>&-' in run
+    assert "health_gate 9>&-" in run
