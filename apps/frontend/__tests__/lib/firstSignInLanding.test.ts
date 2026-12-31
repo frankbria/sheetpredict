@@ -148,6 +148,19 @@ describe('where a sign-in lands', () => {
   });
 });
 
+function sourcesUnder(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return sourcesUnder(full);
+    return /\.(ts|tsx)$/.test(entry.name) ? [full] : [];
+  });
+}
+
+/** Source with its block and line comments removed (good enough for a name search). */
+function withoutComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+}
+
 describe('one users row per person', () => {
   it('adds no second users row when a user signs in again', async () => {
     const adapter = memoryAdapter();
@@ -165,8 +178,14 @@ describe('one users row per person', () => {
     expect(adapter.userCount()).toBe(1);
   });
 
-  it('never links accounts by email in auth.ts', () => {
-    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'auth.ts'), 'utf8');
-    expect(src).not.toMatch(/allowDangerousEmailAccountLinking\s*:/);
+  // Any mention outside a comment counts (a key, shorthand, a quoted key), in auth.ts
+  // or any module under lib/ that could build its providers.
+  it('never links accounts by email in auth.ts or lib/', () => {
+    const root = path.join(__dirname, '..', '..');
+    const sources = [path.join(root, 'auth.ts'), ...sourcesUnder(path.join(root, 'lib'))];
+    const linking = sources.filter((file) =>
+      withoutComments(fs.readFileSync(file, 'utf8')).includes('allowDangerousEmailAccountLinking'),
+    );
+    expect(linking).toEqual([]);
   });
 });
