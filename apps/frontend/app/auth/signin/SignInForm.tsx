@@ -17,6 +17,7 @@ import Link from "next/link";
 import { sanitizeCallbackUrl } from "@/lib/safe-redirect";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { COMPANY } from "@/lib/legal/company";
+import { ACCOUNT_NOT_LINKED_MESSAGE } from "@/lib/auth-messages";
 
 // Auth.js sends a failed sign-in back to this page as `?error=<type>`. The
 // parameter is caller-controlled, so it only ever selects one of these strings.
@@ -28,7 +29,7 @@ const SIGN_IN_ERRORS = new Map([
   ],
   [
     'OAuthAccountNotLinked',
-    'This email is already registered with a different sign-in method. Sign in with the provider you used the first time.',
+    ACCOUNT_NOT_LINKED_MESSAGE,
   ],
 ]);
 

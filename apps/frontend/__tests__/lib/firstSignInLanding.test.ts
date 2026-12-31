@@ -12,6 +12,10 @@
  * `customFetch`) and an in-memory adapter, so the first sign-in creates a user
  * exactly as the Mongo adapter does. The redirect it checks is the one the
  * browser follows after the provider sends it back.
+ *
+ * The same sign-ins show that no sign-in makes a second users row for one person:
+ * a returning sign-in finds the user it made, and the same address arriving from
+ * a second provider is refused (OAuthAccountNotLinked) rather than added.
  */
 import fs from 'fs';
 import path from 'path';
@@ -23,10 +27,11 @@ import { AUTH_PAGES } from '@/lib/auth-pages';
 const ORIGIN = 'https://dev.example.test';
 const CALLBACK_URL = `${ORIGIN}/upload`;
 
-function memoryAdapter(): Adapter {
+function memoryAdapter(): Adapter & { userCount: () => number } {
   const users = new Map<string, AdapterUser>();
   const accounts = new Map<string, string>();
   return {
+    userCount: () => users.size,
     createUser: async (user) => {
       const created = { ...user, id: `user-${users.size + 1}` };
       users.set(created.id, created);
@@ -55,9 +60,12 @@ const providerEndpoints = async (input: RequestInfo | URL): Promise<Response> =>
   return new Response('not found', { status: 404 });
 };
 
-const provider: OAuthConfig<{ sub: string; email: string; name: string }> = {
-  id: 'stand-in',
-  name: 'Stand-in',
+type Profile = { sub: string; email: string; name: string };
+
+/** A stand-in provider; every one vouches for the same address. */
+const standIn = (id: string): OAuthConfig<Profile> => ({
+  id,
+  name: id,
   type: 'oauth',
   clientId: 'client',
   clientSecret: 'secret',
@@ -65,9 +73,10 @@ const provider: OAuthConfig<{ sub: string; email: string; name: string }> = {
   token: 'https://provider.example.test/token',
   userinfo: 'https://provider.example.test/userinfo',
   checks: ['state'],
-  profile: (p) => ({ id: p.sub, email: p.email, name: p.name }),
+  profile: (p) => ({ id: `${id}:${p.sub}`, email: p.email, name: p.name }),
   [customFetch]: providerEndpoints,
-};
+});
+const provider = standIn('stand-in');
 
 /** Cookies a response sets, as one Cookie header (name=value pairs only). */
 function cookiesFrom(response: Response, jar: Map<string, string>): string {
@@ -80,10 +89,10 @@ function cookiesFrom(response: Response, jar: Map<string, string>): string {
 }
 
 /** One whole sign-in, from the button to the provider's return. Returns where it lands. */
-async function signInOnce(adapter: Adapter): Promise<URL> {
+async function signInOnce(adapter: Adapter, via: OAuthConfig<Profile> = provider): Promise<URL> {
   const config = {
     adapter,
-    providers: [provider],
+    providers: [via],
     pages: AUTH_PAGES,
     session: { strategy: 'jwt' as const },
     secret: 'test-secret-at-least-thirty-two-characters',
@@ -95,7 +104,7 @@ async function signInOnce(adapter: Adapter): Promise<URL> {
   const { csrfToken } = (await csrf.json()) as { csrfToken: string };
 
   const start = await Auth(
-    new Request(`${ORIGIN}/api/auth/signin/stand-in`, {
+    new Request(`${ORIGIN}/api/auth/signin/${via.id}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie: cookiesFrom(csrf, jar) },
       body: new URLSearchParams({ csrfToken, callbackUrl: CALLBACK_URL }),
@@ -107,7 +116,7 @@ async function signInOnce(adapter: Adapter): Promise<URL> {
 
   const back = await Auth(
     new Request(
-      `${ORIGIN}/api/auth/callback/stand-in?code=stand-in-code&state=${authorize.searchParams.get('state')}`,
+      `${ORIGIN}/api/auth/callback/${via.id}?code=stand-in-code&state=${authorize.searchParams.get('state')}`,
       { headers: { cookie: cookiesFrom(start, jar) } },
     ),
     config,
@@ -136,5 +145,47 @@ describe('where a sign-in lands', () => {
   it('is the configuration auth.ts actually uses', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', '..', 'auth.ts'), 'utf8');
     expect(src).toMatch(/^\s*pages:\s*AUTH_PAGES,\s*$/m);
+  });
+});
+
+function sourcesUnder(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return sourcesUnder(full);
+    return /\.(ts|tsx)$/.test(entry.name) ? [full] : [];
+  });
+}
+
+/** Source with its block and line comments removed (good enough for a name search). */
+function withoutComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+}
+
+describe('one users row per person', () => {
+  it('adds no second users row when a user signs in again', async () => {
+    const adapter = memoryAdapter();
+    await signInOnce(adapter);
+    await signInOnce(adapter);
+    expect(adapter.userCount()).toBe(1);
+  });
+
+  it('refuses the same address from a second provider instead of adding a users row', async () => {
+    const adapter = memoryAdapter();
+    await signInOnce(adapter, standIn('first-provider'));
+    const landed = await signInOnce(adapter, standIn('second-provider'));
+    expect(landed.pathname).toBe(AUTH_PAGES.signIn);
+    expect(landed.searchParams.get('error')).toBe('OAuthAccountNotLinked');
+    expect(adapter.userCount()).toBe(1);
+  });
+
+  // Any mention outside a comment counts (a key, shorthand, a quoted key), in auth.ts
+  // or any module under lib/ that could build its providers.
+  it('never links accounts by email in auth.ts or lib/', () => {
+    const root = path.join(__dirname, '..', '..');
+    const sources = [path.join(root, 'auth.ts'), ...sourcesUnder(path.join(root, 'lib'))];
+    const linking = sources.filter((file) =>
+      withoutComments(fs.readFileSync(file, 'utf8')).includes('allowDangerousEmailAccountLinking'),
+    );
+    expect(linking).toEqual([]);
   });
 });

@@ -101,7 +101,9 @@ describe('SignInPage sign-in errors', () => {
   it('explains an email that is registered with another provider', () => {
     search = new URLSearchParams({ error: 'OAuthAccountNotLinked' });
     render(<SignInPage />);
-    expect(screen.getByRole('alert')).toHaveTextContent(/different sign-in method/i);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'This email already has a SheetPredict account. Sign in the way you did before (for example, with Google).',
+    );
   });
 
   // #1300: Microsoft leaves out an address whose domain is unverified; auth.ts

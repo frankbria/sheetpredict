@@ -9,6 +9,7 @@ import Link from 'next/link';
 import { HugeiconsIcon } from '@/components/ui/icon';
 import { AlertCircleIcon, Rocket01Icon } from '@hugeicons/core-free-icons';
 import { COMPANY } from '@/lib/legal/company';
+import { ACCOUNT_NOT_LINKED_MESSAGE } from '@/lib/auth-messages';
 
 // Where a visitor who isn't on the invite list asks to hear when sign-up opens.
 // Configurable per deploy; falls back to the company support mailbox so the path
@@ -27,7 +28,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   OAuthCreateAccount: 'Could not create OAuth provider user in the database.',
   EmailCreateAccount: 'Could not create email provider user in the database.',
   Callback: 'Error in the OAuth callback handler route.',
-  OAuthAccountNotLinked: 'This account is already associated with another user.',
+  OAuthAccountNotLinked: ACCOUNT_NOT_LINKED_MESSAGE,
   EmailSignin: 'Check if there is an issue with the email provider.',
   CredentialsSignin: 'Sign in failed. Check the details you provided are correct.',
   SessionRequired: 'Please sign in to access this page.',
