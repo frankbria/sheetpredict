@@ -47,6 +47,18 @@ describe('AuthErrorPage', () => {
     },
   );
 
+  // #1300: accounts are never linked by email, so the same address from a second
+  // provider is refused; the person is told how to get in, not shown an error code.
+  it('tells someone whose email already has an account to sign in the way they did before', () => {
+    mockError = 'OAuthAccountNotLinked';
+    render(<AuthErrorPage />);
+    expect(
+      screen.getByText(
+        'This email already has a SheetPredict account. Sign in the way you did before (for example, with Google).',
+      ),
+    ).toBeInTheDocument();
+  });
+
   it('offers no notify action for unrelated errors', () => {
     mockError = 'Configuration';
     render(<AuthErrorPage />);
