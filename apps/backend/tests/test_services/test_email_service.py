@@ -120,7 +120,8 @@ class TestSend:
             "from": "SheetPredict <jobs@mail.example>",
             "to": ["a@b.example"],
             "subject": "Hello",
-            "text": "Body",
+            "text": "Body\n\nNoatak Enterprises, LLC\n2501 W Happy Valley Rd Suite 4\n#1054\n"
+            "Phoenix, AZ 85085\nUnited States\n",
         }
 
     async def test_headers_go_out_with_the_message(self, configured, monkeypatch):
@@ -506,3 +507,20 @@ def _trickling_provider(seconds: float) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(("127.0.0.1", 0), Trickling)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
+
+
+def test_the_email_address_lines_are_the_legal_pages_lines():
+    """Emails and the legal pages show one business address (CAN-SPAM needs it in mail)."""
+    import re
+    from pathlib import Path
+
+    company = Path(__file__).resolve().parents[3] / "frontend" / "lib" / "legal" / "company.ts"
+    block = re.search(r"postalAddress: \[(.*?)\]", company.read_text(), re.S)
+    assert block is not None, "COMPANY.postalAddress is missing from company.ts"
+    assert tuple(re.findall(r"'([^']*)'", block.group(1))) == email_service.POSTAL_ADDRESS
+
+
+def test_every_message_ends_with_the_postal_address():
+    text = email_service.with_postal_address("Training finished.\n")
+    assert text.startswith("Training finished.\n\n")
+    assert text.endswith("\n".join(email_service.POSTAL_ADDRESS) + "\n")

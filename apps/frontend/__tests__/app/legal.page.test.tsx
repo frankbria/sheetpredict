@@ -16,6 +16,39 @@ import PrivacyPage from '@/app/legal/privacy/page';
 import { COMPANY, SUB_PROCESSORS } from '@/lib/legal/company';
 import { NAV_LINKS } from '@/lib/publicLinks';
 import { CAMPAIGN_PARAMETERS } from '@/lib/analytics/plausible';
+import { ContactAnswer } from '@/components/help/ContactAnswer';
+
+const BUSINESS_ADDRESS = [
+  'Noatak Enterprises, LLC',
+  '2501 W Happy Valley Rd Suite 4',
+  '#1054',
+  'Phoenix, AZ 85085',
+  'United States',
+];
+
+/** The lines of the one postal address inside `section`. */
+function addressLines(section: HTMLElement): string[] {
+  const address = section.querySelector('address');
+  expect(address).not.toBeNull();
+  return Array.from(address!.children, (line) => line.textContent ?? '');
+}
+
+describe('The business postal address', () => {
+  it('is the address the owner gave, line for line', () => {
+    expect(COMPANY.postalAddress).toEqual(BUSINESS_ADDRESS);
+  });
+
+  it('is in the contact section of the Terms, the Privacy Policy and the help page', () => {
+    const { unmount } = render(<TermsPage />);
+    expect(addressLines(document.getElementById('contact')!)).toEqual(BUSINESS_ADDRESS);
+    unmount();
+    const privacy = render(<PrivacyPage />);
+    expect(addressLines(document.getElementById('changes')!)).toEqual(BUSINESS_ADDRESS);
+    privacy.unmount();
+    render(<ContactAnswer />);
+    expect(addressLines(document.getElementById('contact')!)).toEqual(BUSINESS_ADDRESS);
+  });
+});
 
 describe('Terms of Service', () => {
   it('names the contracting entity', () => {
@@ -114,7 +147,7 @@ describe('Privacy Policy', () => {
   it('is dated by its own latest change, not the Terms date (#1111, #494)', () => {
     const { container } = render(<PrivacyPage />);
     expect(container.textContent).toContain(`Effective ${COMPANY.privacyEffectiveDate}`);
-    expect(COMPANY.privacyEffectiveDate).toBe('December 29, 2026');
+    expect(COMPANY.privacyEffectiveDate).toBe('January 2, 2027');
   });
 
   it('lists the notification setting among what account erasure keeps (#494)', () => {

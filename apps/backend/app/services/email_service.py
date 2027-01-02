@@ -6,6 +6,9 @@ from needing a provider. Both are read on every call (blank means unset, as comp
 `${RESEND_API_KEY:-}`), so importing this module touches no configuration.
 
 `send` never raises: a notification is never worth failing the work it reports on.
+
+Every message ends with the company's postal address (CAN-SPAM), the same lines the
+legal pages show (`apps/frontend/lib/legal/company.ts::COMPANY.postalAddress`).
 """
 
 import asyncio
@@ -18,6 +21,14 @@ import httpx
 logger = logging.getLogger(__name__)
 
 RESEND_EMAILS_URL = "https://api.resend.com/emails"
+#: The business address every message ends with; the legal pages show the same lines.
+POSTAL_ADDRESS = (
+    "Noatak Enterprises, LLC",
+    "2501 W Happy Valley Rd Suite 4",
+    "#1054",
+    "Phoenix, AZ 85085",
+    "United States",
+)
 _SETTINGS = ("RESEND_API_KEY", "EMAIL_FROM")
 # https://resend.com/docs/dashboard/emails/idempotency-keys
 _KEY_ALREADY_USED = "invalid_idempotent_request"
@@ -87,6 +98,11 @@ def _is_retryable(response: httpx.Response) -> bool:
     return response.status_code == httpx.codes.CONFLICT and _refusal_name(response) in _RETRYABLE_409
 
 
+def with_postal_address(text: str) -> str:
+    """The message with the company's postal address after it."""
+    return f"{text.rstrip()}\n\n" + "\n".join(POSTAL_ADDRESS) + "\n"
+
+
 def _payload(
     to: str, subject: str, text: str, headers: Mapping[str, str] | None
 ) -> dict[str, object]:
@@ -94,7 +110,7 @@ def _payload(
         "from": _setting("EMAIL_FROM"),
         "to": [to],
         "subject": subject,
-        "text": text,
+        "text": with_postal_address(text),
     }
     if headers:
         message["headers"] = dict(headers)

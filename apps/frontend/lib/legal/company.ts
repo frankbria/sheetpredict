@@ -40,6 +40,18 @@ export const COMPANY = {
   governingLaw: 'State of Arizona, USA',
   privacyEmail: 'privacy@sheetpredict.app',
   supportEmail: 'support@sheetpredict.app',
+  /**
+   * The business's postal address, one line each, as the legal and help pages show it.
+   * Every email the backend sends ends with the same lines
+   * (`app/services/email_service.py::POSTAL_ADDRESS`, CAN-SPAM); a test keeps the two equal.
+   */
+  postalAddress: [
+    'Noatak Enterprises, LLC',
+    '2501 W Happy Valley Rd Suite 4',
+    '#1054',
+    'Phoenix, AZ 85085',
+    'United States',
+  ],
   /** Money-back window on a customer's first paid charge, in days. */
   refundWindowDays: 14,
   /**
@@ -49,10 +61,10 @@ export const COMPANY = {
    * honest ceiling rather than a round number.
    */
   backupHorizonDays: 35,
-  /** Last changed for the operator's name and contact addresses (#1297) and account closure (#1298). */
-  effectiveDate: 'December 29, 2026',
-  /** Last changed, with the Terms, for the operator's name and addresses (#1297) and account closure (#1298); before that, the campaign tags of public-page visit counts (#1211). */
-  privacyEffectiveDate: 'December 29, 2026',
+  /** Last changed for the business's postal address; before that, the operator's name and contact addresses (#1297) and account closure (#1298). */
+  effectiveDate: 'January 2, 2027',
+  /** Last changed, with the Terms, for the business's postal address; before that, the operator's name and addresses (#1297) and account closure (#1298). */
+  privacyEffectiveDate: 'January 2, 2027',
 } as const
 
 export interface SubProcessor {

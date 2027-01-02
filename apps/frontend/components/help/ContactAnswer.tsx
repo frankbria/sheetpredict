@@ -1,3 +1,4 @@
+import { PostalAddress } from '@/components/legal/PostalAddress'
 import { COMPANY } from '@/lib/legal/company'
 
 /**
@@ -16,6 +17,8 @@ export function ContactAnswer() {
         For questions about your personal data or to exercise your privacy rights, email{' '}
         <a href={`mailto:${COMPANY.privacyEmail}`}>{COMPANY.privacyEmail}</a>.
       </p>
+      <p>By post:</p>
+      <PostalAddress />
     </section>
   )
 }

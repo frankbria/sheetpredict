@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { PostalAddress } from '@/components/legal/PostalAddress'
 import { COMPANY, SUB_PROCESSORS } from '@/lib/legal/company'
 
 export const metadata: Metadata = {
@@ -255,8 +256,9 @@ export default function PrivacyPage() {
         <p>
           We will notify account holders before a change that materially affects how we handle
           personal data takes effect. For anything in this policy, including a data request, contact{' '}
-          <a href={`mailto:${COMPANY.privacyEmail}`}>{COMPANY.privacyEmail}</a>.
+          <a href={`mailto:${COMPANY.privacyEmail}`}>{COMPANY.privacyEmail}</a>, or write to:
         </p>
+        <PostalAddress />
       </section>
     </>
   )
