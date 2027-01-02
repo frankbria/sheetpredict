@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { PostalAddress } from '@/components/legal/PostalAddress'
 import { COMPANY } from '@/lib/legal/company'
 
 export const metadata: Metadata = {
@@ -193,7 +194,9 @@ export default function TermsPage() {
         <p>
           Questions about these terms: <a href={`mailto:${COMPANY.supportEmail}`}>{COMPANY.supportEmail}</a>.
           Questions about your data: <a href={`mailto:${COMPANY.privacyEmail}`}>{COMPANY.privacyEmail}</a>.
+          By post:
         </p>
+        <PostalAddress />
       </section>
     </>
   )
